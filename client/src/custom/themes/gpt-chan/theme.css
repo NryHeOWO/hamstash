@@ -1,0 +1,173 @@
+/* GPT娘 themes — strictly scoped to [data-theme="gpt-chan"] and [data-theme="gpt-chan-dark"].
+   Original dark (:root) and light ([data-theme="light"]) themes remain completely untouched. */
+
+[data-theme="gpt-chan"] {
+  --tone-ink: #f8f7fc;
+  --tone-surface: rgba(255, 255, 255, 0.44);
+  --tone-surface-hover: #f1eef9;
+  --tone-border: #dfd8ee;
+  --tone-accent: #7c63d6;
+  --tone-accent-2: #c9a45c;
+  --tone-paper: #262138;
+  --tone-muted: #6d6585;
+  --tone-toggle-on: #9d8ae0;
+  --tone-control-disabled: #ece8f5;
+  --tone-control-disabled-text: #7b7294;
+  --tone-control-disabled-border: #cfc6e3;
+  --tone-scrim: #120e21;
+  --tone-score: #b8862d;
+  --gpt-chan-sidebar-bg: rgba(255, 255, 255, 0.50);
+  --gpt-chan-header-bg: linear-gradient(180deg, rgba(248, 247, 252, 0.22) 0%, rgba(248, 247, 252, 0.10) 70%, rgba(248, 247, 252, 0) 100%);
+  --gpt-chan-sticky-bg: rgba(248, 247, 252, 0.50);
+  --gpt-chan-thead-bg: rgba(255, 255, 255, 0.44);
+  --gpt-chan-panel-bg: rgba(255, 255, 255, 0.40);
+  --gpt-chan-dialog-bg: rgba(255, 255, 255, 0.90);
+  --gpt-chan-soft-border: rgba(124, 99, 214, 0.16);
+  --gpt-chan-scroll-thumb: #cfc4e6;
+  --gpt-chan-scroll-thumb-hover: #9f8cd6;
+  --gpt-chan-aura-1: rgba(124, 99, 214, 0.14);
+  --gpt-chan-aura-2: rgba(201, 164, 92, 0.12);
+  color-scheme: light;
+}
+
+[data-theme="gpt-chan-dark"] {
+  --tone-ink: #0e0b16;
+  --tone-surface: rgba(24, 19, 38, 0.52);
+  --tone-surface-hover: #241c38;
+  --tone-border: #32284d;
+  --tone-accent: #a98bff;
+  --tone-accent-2: #e5c17b;
+  --tone-paper: #f3f0fa;
+  --tone-muted: #988eb5;
+  --tone-toggle-on: #a98bff;
+  --tone-control-disabled: #1e182e;
+  --tone-control-disabled-text: #7f749c;
+  --tone-control-disabled-border: #433663;
+  --tone-scrim: #090612;
+  --tone-score: #f0ca78;
+  --gpt-chan-sidebar-bg: rgba(24, 19, 38, 0.58);
+  --gpt-chan-header-bg: linear-gradient(180deg, rgba(14, 11, 22, 0.34) 0%, rgba(14, 11, 22, 0.16) 70%, rgba(14, 11, 22, 0) 100%);
+  --gpt-chan-sticky-bg: rgba(24, 19, 38, 0.60);
+  --gpt-chan-thead-bg: rgba(24, 19, 38, 0.54);
+  --gpt-chan-panel-bg: rgba(14, 11, 22, 0.46);
+  --gpt-chan-dialog-bg: rgba(24, 19, 38, 0.92);
+  --gpt-chan-soft-border: rgba(169, 139, 255, 0.18);
+  --gpt-chan-scroll-thumb: #3c305c;
+  --gpt-chan-scroll-thumb-hover: #6e59a8;
+  --gpt-chan-aura-1: rgba(169, 139, 255, 0.16);
+  --gpt-chan-aura-2: rgba(229, 193, 123, 0.08);
+  color-scheme: dark;
+}
+
+[data-theme="gpt-chan"] .bg-surface,
+[data-theme="gpt-chan-dark"] .bg-surface {
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+[data-theme="gpt-chan"] nav.bg-surface,
+[data-theme="gpt-chan-dark"] nav.bg-surface {
+  background-color: var(--gpt-chan-sidebar-bg);
+  border-color: var(--gpt-chan-soft-border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+[data-theme="gpt-chan"] .fixed [role="dialog"].bg-surface,
+[data-theme="gpt-chan-dark"] .fixed [role="dialog"].bg-surface,
+[data-theme="gpt-chan"] .fixed > .bg-surface,
+[data-theme="gpt-chan-dark"] .fixed > .bg-surface {
+  background-color: var(--gpt-chan-dialog-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Keep anime hero banner (.relative.shrink-0.overflow-hidden.bg-ink) intact;
+   use a gentle unblurred gradient fade on static page headers so wallpaper runs cleanly to top edge. */
+[data-theme="gpt-chan"] main .shrink-0.bg-ink:not(.overflow-hidden),
+[data-theme="gpt-chan-dark"] main .shrink-0.bg-ink:not(.overflow-hidden) {
+  background-color: transparent;
+  background-image: var(--gpt-chan-header-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+[data-theme="gpt-chan"] main .shrink-0.bg-ink:not(.overflow-hidden) .border-b,
+[data-theme="gpt-chan-dark"] main .shrink-0.bg-ink:not(.overflow-hidden) .border-b {
+  border-color: var(--gpt-chan-soft-border);
+}
+
+[data-theme="gpt-chan"] main .sticky.bg-ink,
+[data-theme="gpt-chan-dark"] main .sticky.bg-ink,
+[data-theme="gpt-chan"] main .sticky.bg-surface,
+[data-theme="gpt-chan-dark"] main .sticky.bg-surface {
+  background-color: var(--gpt-chan-sticky-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+[data-theme="gpt-chan"] thead.bg-surface,
+[data-theme="gpt-chan-dark"] thead.bg-surface,
+[data-theme="gpt-chan"] table thead.bg-surface th,
+[data-theme="gpt-chan-dark"] table thead.bg-surface th {
+  background-color: var(--gpt-chan-thead-bg);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+[data-theme="gpt-chan"] main .bg-ink:not(.fixed):not(.overflow-hidden):not(.shrink-0):not(.sticky),
+[data-theme="gpt-chan-dark"] main .bg-ink:not(.fixed):not(.overflow-hidden):not(.shrink-0):not(.sticky) {
+  background-color: var(--gpt-chan-panel-bg);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+[data-theme="gpt-chan"] ::-webkit-scrollbar-track,
+[data-theme="gpt-chan-dark"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-theme="gpt-chan"] ::-webkit-scrollbar-thumb,
+[data-theme="gpt-chan-dark"] ::-webkit-scrollbar-thumb {
+  background-color: var(--gpt-chan-scroll-thumb);
+  border-radius: 9999px;
+}
+
+[data-theme="gpt-chan"] ::-webkit-scrollbar-thumb:hover,
+[data-theme="gpt-chan-dark"] ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--gpt-chan-scroll-thumb-hover);
+}
+
+[data-theme="gpt-chan"] .gpt-chan-backdrop-aura,
+[data-theme="gpt-chan-dark"] .gpt-chan-backdrop-aura {
+  background-image:
+    radial-gradient(circle at 18% 12%, var(--gpt-chan-aura-1), transparent 46%),
+    radial-gradient(circle at 86% 84%, var(--gpt-chan-aura-2), transparent 42%);
+}
+
+@keyframes gpt-chan-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+[data-theme="gpt-chan"] .gpt-chan-mascot-float,
+[data-theme="gpt-chan-dark"] .gpt-chan-mascot-float {
+  animation: gpt-chan-float 4.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-theme="gpt-chan"] .gpt-chan-mascot-float,
+  [data-theme="gpt-chan-dark"] .gpt-chan-mascot-float {
+    animation: none;
+  }
+
+  [data-theme="gpt-chan"] body,
+  [data-theme="gpt-chan-dark"] body {
+    transition: none;
+  }
+}

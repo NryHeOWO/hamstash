@@ -6,7 +6,7 @@ from fastapi import APIRouter
 
 import qbittorrent_client
 from schemas import BatchDeleteTasksRequest
-from services.staging import ORGANIZE_TAG
+from services.staging import ORGANIZE_TAG, UNKNOWN_TAG  # [custom]
 
 router = APIRouter(prefix="/downloads", tags=["下载详情"])
 
@@ -23,6 +23,8 @@ def _map_status(torrent: dict) -> str:
     tags = [t.strip() for t in (torrent.get("tags") or "").split(",")]
     if ORGANIZE_TAG in tags:
         return "已整理"
+    if UNKNOWN_TAG in tags:  # [custom]
+        return "未识别"
     state = torrent.get("state", "")
     if state in _ERROR_STATES:
         return "出错"
@@ -47,7 +49,9 @@ def _serialize(torrent: dict) -> dict:
 @router.get("/tasks")
 async def list_download_tasks():
     """列出anime-hub分类下的全部种子,按添加时间倒序(最新的在最上面)。"""
-    torrents = await qbittorrent_client.get_category_torrents(CATEGORY)
+    torrents = await qbittorrent_client.get_category_torrents(
+        qbittorrent_client.get_default_category()  # [custom]
+    )
     torrents.sort(key=lambda t: t.get("added_on", 0), reverse=True)
     return [_serialize(t) for t in torrents]
 

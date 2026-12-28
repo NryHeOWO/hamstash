@@ -1,4 +1,5 @@
 import {
+  LayoutDashboard, // [custom]
   Calendar,
   Search,
   LibraryBig,
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 
 export type View =
+  | "dashboard" // [custom]
   | "tracking"
   | "search"
   | "library"
@@ -25,6 +27,7 @@ interface SidebarProps {
 }
 
 const items: { key: View; label: string; icon: LucideIcon }[] = [
+  { key: "dashboard", label: "概覽", icon: LayoutDashboard }, // [custom]
   { key: "tracking", label: "追更", icon: Calendar },
   { key: "search", label: "搜索", icon: Search },
   { key: "downloadManager", label: "下载", icon: DownloadCloud },

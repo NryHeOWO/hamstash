@@ -13,6 +13,11 @@ _cached_base_url: str | None = None
 _cookie_lock = asyncio.Lock()
 
 
+# [custom] 允许开发沙盒通过 QBIT_CATEGORY 与生产 HamStashServer 共用同一 qBittorrent 时按分类隔离
+def get_default_category() -> str:
+    return (os.getenv("QBIT_CATEGORY") or "anime-hub").strip() or "anime-hub"
+
+
 def _qbit_client(**kwargs) -> httpx.AsyncClient:
     """本地 qBittorrent 连接绝不走代理:trust_env=False 屏蔽 HTTP_PROXY/ALL_PROXY 等
     环境变量,避免开了系统级代理 / VPN 客户端往环境写了代理变量时连不上本地 qbit。
@@ -126,8 +131,9 @@ async def set_preferences(base_url: str, cookie: str, prefs: dict) -> None:
         resp.raise_for_status()
 
 
-async def add_torrent(magnet: str, save_path: str | None = None, category: str = "anime-hub"):
+async def add_torrent(magnet: str, save_path: str | None = None, category: str | None = None):
     """添加一个磁力链下载任务（强制使用 multipart/form-data 格式）。"""
+    category = category or get_default_category()  # [custom]
     await ensure_category(category)
 
     # 构建基础字典
@@ -261,7 +267,7 @@ async def get_torrent_files(torrent_hash: str) -> list[dict]:
     return resp.json()
 
 
-async def get_torrents_by_save_path(save_path: str, category: str = "anime-hub") -> list[dict]:
+async def get_torrents_by_save_path(save_path: str, category: str | None = None) -> list[dict]:
     """列出当前save_path等于指定路径的全部种子(不筛选完成状态)。
 
     暂存目录是按(下载暂存根,番名,bgm_id)算出来的共享路径,同一部番的多个种子
@@ -271,6 +277,7 @@ async def get_torrents_by_save_path(save_path: str, category: str = "anime-hub")
     跟schemas.py::SettingsUpdate.validate_roots_distinct是同一套比较标准
     (大小写/末尾斜杠不敏感)。
     """
+    category = category or get_default_category()  # [custom]
     torrents = await _fetch_torrents_info({"category": category})
     target = os.path.normcase(os.path.normpath(save_path))
     return [

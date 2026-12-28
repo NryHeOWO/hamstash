@@ -85,5 +85,7 @@ async def apply_qbittorrent_setup(payload: QbitApplyRequest, db: Session = Depen
 
     # 保存的是新凭据,强制丢弃旧缓存,下次调用重新登录用新配置。
     qbittorrent_client.invalidate_session()
+    from services.organize import trigger_organize_now  # [custom]
+    trigger_organize_now()  # [custom]
 
     return {"status": "success", "applied_recommended": payload.apply_recommended}

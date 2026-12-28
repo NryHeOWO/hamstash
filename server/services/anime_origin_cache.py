@@ -5,6 +5,7 @@ bgm_id -> 是否日本产地,按AnimeOriginCache表持久化缓存,减少重复�
 真的去调Bangumi的详情接口——追更页当季100+部番全部冷查询实测要15秒左右,
 热缓存命中后这个耗时基本消失。
 """
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert  # [custom]
 from sqlalchemy.orm import Session
 
 import bangumi_client
@@ -33,6 +34,7 @@ async def resolve_origin_batch(db: Session, bgm_ids: list[int]) -> dict[int, boo
         return origin_map
 
     details = await bangumi_client.get_subject_details_batch(missing_ids)
+    rows_to_upsert: list[dict] = []  # [custom]
     for bid in missing_ids:
         detail = details.get(bid)
         if detail is None:
@@ -42,14 +44,25 @@ async def resolve_origin_batch(db: Session, bgm_ids: list[int]) -> dict[int, boo
             continue
         meta_tags = detail.get("meta_tags") or []
         is_japanese = _is_japanese(meta_tags)
-        db.add(
-            AnimeOriginCache(
-                bgm_id=bid,
-                is_japanese=is_japanese,
-                meta_tags=",".join(meta_tags),
-            )
+        rows_to_upsert.append(
+            {
+                "bgm_id": bid,
+                "is_japanese": is_japanese,
+                "meta_tags": ",".join(meta_tags),
+            }
         )
         origin_map[bid] = is_japanese
-    db.commit()
+    if rows_to_upsert:
+        # [custom] 并发请求空缓存时改用 SQLite upsert，避免 UNIQUE constraint failed (500)
+        stmt = sqlite_insert(AnimeOriginCache).values(rows_to_upsert)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[AnimeOriginCache.bgm_id],
+            set_={
+                "is_japanese": stmt.excluded.is_japanese,
+                "meta_tags": stmt.excluded.meta_tags,
+            },
+        )
+        db.execute(stmt)
+        db.commit()
 
     return origin_map

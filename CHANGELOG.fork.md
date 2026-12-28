@@ -1,0 +1,52 @@
+# Fork 變更日誌（feat/custom）
+
+本檔案僅記錄 `feat/custom` 分支的 Fork 自訂變更；上游 `CHANGELOG.md` 保持原樣以減少合併衝突。
+
+## [待发布]
+
+### 新增
+- **基礎架構與獨立自訂設定**：
+  - 初始化 Fork 開發規範（`AGENTS.md`）與獨立變更日誌（`CHANGELOG.fork.md`）。
+  - 新增獨立自訂設定模組 `server/custom/config.py`（使用 `custom_settings.json` 原子讀寫，避免被 `settings.ini` 的 `write_ini` 覆寫），支援 `CUSTOM_SETTINGS_PATH` 環境變數覆寫。
+  - 新增 `GET/PUT /custom/settings`（敏感欄位遮罩與 `clear_*` 清除旗標），並於設定頁新增獨立「Fork 擴展」分類（`client/src/custom/components/CustomSettingsSection.tsx`）管理 TMDB Key、Changelog URL、Bilibili Cookie 與彈幕預設樣式，完全不觸動原版 `settings.ini`。
+  - 新增 `server/custom/__init__.py`（`register_custom_routers`）與前端共用輔助模組 `client/src/custom/api.ts`。
+- **首頁概覽統計儀表板（唯讀）**：
+  - 新增唯讀統計服務與路由 `GET /custom/dashboard/summary`（零寫入、零磁碟掃描），彙整媒體庫總覽、觀看狀態分布、近 30 天每日觀看趨勢與連續觀看天數、繼續觀看、最近觀看、熱門類型／動畫公司／分級分布與近 7 天 RSS 命中健康狀態。
+  - 新增側邊欄「概覽」分頁、`DashboardPage` 與無外部圖表依賴的 SVG 圖表元件 `DashboardCharts`，並支援在「預設首頁」選擇「概覽統計」。
+- **主題系統與 GPT娘 主題**：
+  - 新增主題註冊表（`client/src/custom/themes/registry.ts`），完整保留原版深色／淺色並新增 `GPT娘 · 白龍`（`gpt-chan`）與 `GPT娘 · 黑龍`（`gpt-chan-dark`）兩套配色。
+  - 新增 `ThemeSelector`（整合於設定頁「外觀」區塊）與 `GptChanBackdropAndMascot`（掛載於 `App.tsx`，僅於 GPT娘 主題啟用時呈現可控透明度背景壁紙與可收合／點擊切換動作的右下角 Q 版看板娘；原版深淺色零視覺變更）。
+  - 於 `client/public/custom-themes/gpt-chan/CREDITS.md` 完整署名 ZipZipPipe、CrossPet（`lokicorvus`, CC BY-NC-SA 4.0）與 GPT-Niang，並註明非 GPL-3.0 授權邊界。
+- **擴充資源站與多站合併搜尋**：
+  - 新增蜜柑計畫（`mikan`）與 ACG.RIP（`acgrip`）兩個資源站適配器，自動註冊至 `/resources/sources`（與原有 `dmhy`、`animegarden`、`nyaa` 並存）。
+  - 新增並發多站搜尋服務與路由 `GET /custom/resources/search-multi`，支援跨站 `btih`（含 40 位十六進位與 32 位 Base32）去重、`also_in` 來源標記、單站超時／錯誤容錯與冷卻時間控制。
+  - 於下載頁整合 `MultiSourceBar`（單站／多站合併切換、來源勾選、狀態徽章與多站模式下保護 RSS 訂閱規則建立）。
+- **Bilibili / 巴哈姆特動畫瘋 彈幕抓取與非破壞性 ASS 合併**：
+  - 新增 Bilibili（Protobuf `seg.so` 純 Python 解碼並自動回退 XML）與巴哈姆特動畫瘋彈幕抓取服務，以及標準 `.ass` 排版生成器（防重疊軌道、時間偏移、密度上限、UTF-8 BOM 原子寫入）。
+  - 新增**非破壞性**對話字幕合併功能：自動偵測原字幕編碼與 `PlayRes`，保留原對話字幕完全不動，另存為 `{video_stem}.danmaku-merged.ass`（對話層 `Layer >= 10` 置頂、彈幕層 `Layer 0` 置底）。
+  - 新增 `POST /custom/danmaku/search`、`GET /custom/danmaku/episodes`、`GET /custom/danmaku/existing-subs`、`POST /custom/danmaku/download` 與 `DanmakuDialog`，於影視庫詳情分集列新增「抓取彈幕」按鈕。
+- **AnimeThemes.moe 一鍵 OP/ED 下載**：
+  - 新增 AnimeThemes REST API 客戶端（沿用 `id_mapping_cache` / `arm_client` 經 MAL → AniList → AniDB → 標題降級查詢，含 10 分鐘 TTL 快取）與下載器（嚴格路徑限制於 `<library_root>/<folder_name>/Themes/`、HTTPS SSRF 白名單 `v/a.animethemes.moe`、Windows 檔名淨化與 `.part` 原子寫入）。
+  - 新增 `GET /custom/animethemes/lookup`、`GET/DELETE /custom/animethemes/local`、`POST /custom/animethemes/download` 與 `ThemesDrawer`（於影視庫詳情頂部工具列新增 `OP/ED` 按鈕，本地播放直接呼叫播放器而不觸發 `postWatch`）。
+  - 媒體庫掃描與觀看標記跳過 `Themes/` 子目錄，確保 OP/ED 不計入分集數與觀看紀錄。
+
+### 修復
+- **整理輪詢與沙盒隔離**（`qbittorrent_client.py`、`services/organize.py`、`routers/setup.py`、`routers/download_tasks.py`、`DownloadManagerPage.tsx`）：
+  - 新增 `QBIT_CATEGORY` 環境變數支援（預設仍為 `anime-hub`），避免開發沙盒與正式 `HamStashServer` 共用同一 qBittorrent 時互搶任務並誤標 `hub-unknown`。
+  - 首次引導完成儲存 qBittorrent 連線（`POST /setup/qbittorrent/apply`）後立即喚醒 `organize_loop()`，不必死等預設 300 秒輪詢間隔。
+  - 補齊 `[ORGANIZE]` 關鍵日誌（跳過 `hub-unknown` 去重提示、`moving/error/missingFiles` 暫緩提示、開始與整理完成紀錄）。
+  - 下載詳情頁將 `hub-unknown` 標籤明確映射為「未識別」，不再誤顯示為「已完成」。
+- **GPT娘 主題壁紙頂部遮擋**（`gpt-chan/theme.css`、`GptChanBackdropAndMascot.tsx`）：
+  - 嚴格限定於 `[data-theme="gpt-chan"]` 與 `[data-theme="gpt-chan-dark"]` 作用域內，將各分頁靜態頂部標題列改為透明＋柔和漸層淡出（移除模糊橫線，保留影視庫詳情頁頭圖橫幅），並調降側邊欄、表格 `thead`、sticky 工具列與內容／空狀態卡片背景不透明度（彈窗維持高不透明度以利閱讀），原版深／淺色零殘留。
+  - 壁紙容器鎖定 `h-screen w-screen` 並明定 `objectPosition: "center top"`，確保人物額頭以上不再被裁切或遮擋。
+- **巴哈姆特動畫瘋彈幕搜尋與分集解析**（`server/custom/services/danmaku_bahamut.py`）：
+  - 搜尋 HTML 解析嚴格限定於 `.animate-theme-list .theme-list-block` 內的 `a.theme-list-main`，移除全頁掃描回退，無結果時回傳空陣列，不再誤抓廣告／推薦番。
+  - 新增無額外依賴的簡體轉繁體（Windows 使用原生 `LCMapStringEx`，跨平台回退內建映射表）並於無結果時嘗試去空格重搜。
+  - 區分 `animeRef.php`（`ref:{sn}`）與 `animeVideo.php` 編號，載入分集時對 `ref:` 正確請求 `animeRef.php?sn=...` 並跟隨重定向；若回傳系統訊息／地區限制／年齡驗證頁則拋出明確錯誤訊息，不再將網頁 `<title>` 偽造為第 1 集。
+- **`GET /bangumi/schedule` 並發寫入 500**（`services/anime_origin_cache.py`）：
+  - 改用 SQLite `on_conflict_do_update` upsert 寫入 `anime_origin_cache`，避免開發模式雙請求同時查空快取時觸發 `UNIQUE constraint failed: anime_origin_cache.bgm_id`。
+
+### 變更
+- `server/services/changelog.py`：預設 `CHANGELOG_URL` 指向 Fork 的 `CHANGELOG.fork.md`，並新增 `_resolve_changelog_url()`（優先序：`HAMSTASH_CHANGELOG_URL` 環境變數 → `custom_settings.json` 的 `changelog_url` → 預設 URL）。
+- `server/tmdb_client.py`：保留模組層級 `TMDB_API_KEY` 相容性，新增 `get_tmdb_api_key()`（優先序：`TMDB_API_KEY` 環境變數 → `custom_settings.json` 的 `tmdb_api_key` → 模組預設值）。
+- `client/src-tauri/tauri.conf.json`：將 `plugins.updater.endpoints` 更新為 Fork release URL，並暫時設定 `bundle.createUpdaterArtifacts` 為 `false` 供未簽章開發測試使用。

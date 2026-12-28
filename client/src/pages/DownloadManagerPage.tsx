@@ -4,7 +4,7 @@ interface DownloadTask {
   hash: string;
   name: string;
   progress: number; // 0-100
-  status_label: "下载中" | "已完成" | "已整理" | "出错";
+  status_label: "下载中" | "已完成" | "已整理" | "未识别" | "出错"; // [custom]
   size: number;
   dlspeed: number;
   added_on: string | null;
@@ -20,7 +20,7 @@ interface TorrentFile {
 import { API_BASE } from "../api";
 const POLL_INTERVAL_MS = 5000;
 const PAGE_SIZE = 20;
-const STATUS_OPTIONS = ["全部", "下载中", "已完成", "已整理", "出错"] as const;
+const STATUS_OPTIONS = ["全部", "下载中", "已完成", "已整理", "未识别", "出错"] as const; // [custom]
 
 function formatSize(bytes: number) {
   if (!bytes) return "—";
@@ -362,6 +362,13 @@ export default function DownloadManagerPage() {
                       <span className="text-vermillion">出错</span>
                     ) : task.status_label === "已整理" ? (
                       <span className="text-gold">已整理</span>
+                    ) : task.status_label === "未识别" ? ( // [custom]
+                      <span
+                        className="text-gold/80"
+                        title="已标记 hub-unknown：未匹配到本实例的暂存目录，已跳过自动整理"
+                      >
+                        未识别
+                      </span>
                     ) : task.status_label === "已完成" ? (
                       <span className="text-paper">已完成</span>
                     ) : (

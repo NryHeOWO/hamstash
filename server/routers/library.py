@@ -143,6 +143,11 @@ def _bump_watched_episode_count(db: Session, req: "WatchedRequest", delta: int) 
 @router.post("/library/watch")
 def mark_as_watched(req: WatchedRequest, db: Session = Depends(get_db)):
     """标记为已播放，如果已存在则更新最后观看时间"""
+    # [custom] Ignore playback events inside <folder>/Themes/.
+    if req.rel_path:
+        rel_parts = _norm_rel(req.rel_path).lstrip("/").split("/")
+        if len(rel_parts) >= 2 and rel_parts[1].lower() == "themes":
+            return {"status": "ignored", "message": "Themes excluded"}
     record = db.query(models.PlaybackRecord).filter(
         models.PlaybackRecord.folder_name == req.folder_name,
         models.PlaybackRecord.filename == req.filename
@@ -332,6 +337,9 @@ def scan_local_folder_structure(anime_path: Path, library_root: Path,
     with os.scandir(anime_path) as it:
         for entry in it:
             if entry.is_dir():
+                # [custom] Exclude downloaded OP/ED Themes/ folder from scans and counts.
+                if entry.name.lower() == "themes":
+                    continue
                 episodes = []
                 for dirpath, _dirnames, filenames in os.walk(entry.path, onerror=scan_failed):
                     for fname in filenames:

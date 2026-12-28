@@ -141,7 +141,7 @@ class SettingsUpdate(BaseModel):
     @field_validator("default_home_view")
     @classmethod
     def validate_default_home_view(cls, value: str) -> str:
-        allowed = {"tracking", "search", "library", "movieLibrary"}
+        allowed = {"tracking", "search", "library", "movieLibrary", "dashboard"}  # [custom]
         if value not in allowed:
             raise ValueError(f"default_home_view 必须是 {sorted(allowed)} 之一")
         return value

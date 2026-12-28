@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ExternalLink, Loader2 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+// [custom]
+import MultiSourceBar, { type MultiSourceStatus } from "../custom/components/MultiSourceBar";
 
 interface ResourceItem {
   source: string;
@@ -14,6 +16,8 @@ interface ResourceItem {
   // 种子在源站的详情页地址,目前只有dmhy/nyaa有(AnimeGarden是聚合站,
   // 没有自己的规范详情页,后端固定给null,这里为null时不渲染详情按钮)。
   detail_url: string | null;
+  // [custom]
+  also_in?: string[];
 }
 
 interface RenamePreview {
@@ -87,6 +91,10 @@ export default function DownloadPage({
   // 可选数据源(后端下发,只含 enabled 的);source 是当前选中的源 id
   const [sources, setSources] = useState<SourceMeta[]>([]);
   const [source, setSource] = useState<string>("dmhy");
+  // [custom]
+  const [searchMode, setSearchMode] = useState<"single" | "multi">("single");
+  const [selectedMultiSources, setSelectedMultiSources] = useState<string[]>([]);
+  const [multiStatuses, setMultiStatuses] = useState<MultiSourceStatus[]>([]);
 
   // 2. 状态扩展：全面控管筛选条件
   const [quality, setQuality] = useState("不限");
@@ -117,7 +125,16 @@ export default function DownloadPage({
     };
   }, []);
   // 当前选中源的冷却时长(毫秒),null=不冷却
-  const currentCooldownMs = sources.find((s) => s.id === source)?.rate_limit_cooldown_ms ?? null;
+  // [custom]
+  const currentCooldownMs = useMemo(() => {
+    if (searchMode === "multi") {
+      const cds = selectedMultiSources
+        .map((id) => sources.find((s) => s.id === id)?.rate_limit_cooldown_ms ?? 0)
+        .filter((ms) => ms > 0);
+      return cds.length > 0 ? Math.max(...cds) : null;
+    }
+    return sources.find((s) => s.id === source)?.rate_limit_cooldown_ms ?? null;
+  }, [searchMode, selectedMultiSources, sources, source]);
   // 是否已经执行过至少一次检索,用来判断"还没搜"和"搜了但真的没有结果"
   const [hasSearched, setHasSearched] = useState(false);
   // 字幕组下拉框选项,只从"没按字幕组过滤"的查询结果里采集(见handleSearch里的
@@ -157,8 +174,15 @@ export default function DownloadPage({
   ) => {
     const kw = keywordOverride ?? searchBox;
     if (!kw.trim()) return;
+    // [custom]
+    const isMulti = searchMode === "multi" && sourceOverride === undefined;
+    if (isMulti && selectedMultiSources.length === 0) return;
     const src = sourceOverride ?? source;
-    const cooldownMs = sources.find((s) => s.id === src)?.rate_limit_cooldown_ms ?? null;
+    const cooldownMs = isMulti
+      ? (selectedMultiSources
+          .map((id) => sources.find((s) => s.id === id)?.rate_limit_cooldown_ms ?? 0)
+          .reduce((max, ms) => (ms > max ? ms : max), 0) || null)
+      : (sources.find((s) => s.id === src)?.rate_limit_cooldown_ms ?? null);
     // 冷却中直接拒绝这次请求,不管是不是append——防的就是"检索"和"加载更多"
     // 来回快速点绕开单个按钮自身的disabled保护。
     if (cooldownMs && coolingDown) return;
@@ -188,7 +212,13 @@ export default function DownloadPage({
       const sub = filterOverrides?.subtitle ?? subtitle;
       const fmt = filterOverrides?.format ?? format;
       const rel = fastMode ? "单集(追更)" : filterOverrides?.release ?? releaseType;
-      const params = new URLSearchParams({ keyword: kw, source: src, page: String(currentPage) });
+      const params = new URLSearchParams({ keyword: kw, page: String(currentPage) });
+      // [custom]
+      if (isMulti) {
+        params.set("sources", selectedMultiSources.join(","));
+      } else {
+        params.set("source", src);
+      }
       if (bgmId) params.set("bgm_id", String(bgmId));
       if (fansub !== "全部") params.set("fansub_name", fansub);
       if (q !== "不限") params.set("quality", q);
@@ -198,9 +228,15 @@ export default function DownloadPage({
       // 保证"看到=下到";不再靠前端本地筛。
       if (rel !== "不限") params.set("release_type", rel);
 
-      const res = await fetch(`${API_BASE}/resources/search?${params.toString()}`);
+      const endpoint = isMulti ? "/custom/resources/search-multi" : "/resources/search";
+      const res = await fetch(`${API_BASE}${endpoint}?${params.toString()}`);
       const data = await res.json();
       const newResults: ResourceItem[] = data.results ?? [];
+      if (isMulti) {
+        setMultiStatuses(data.source_statuses ?? []);
+      } else {
+        setMultiStatuses([]);
+      }
       setResults((prev) => {
         if (!append) return newResults;
         // AnimeGarden源在bgm_id存在时,服务端会把"按subject查"和"按文本查"两路结果
@@ -244,6 +280,8 @@ export default function DownloadPage({
       const enabled: SourceMeta[] = (srcData.sources ?? []).filter((s: SourceMeta & { enabled?: boolean }) => s.enabled);
       setSources(enabled);
       const ids = enabled.map((s) => s.id);
+      // [custom]
+      setSelectedMultiSources(ids);
       // 默认源:设置里配的 default_source 若在启用集合里就用它,否则退回第一个启用源
       // (某个源被停用后,旧的 default_source 可能已经失效,这里兜底)。
       const fetchedSource = ids.includes(settingsData.default_source)
@@ -409,6 +447,11 @@ export default function DownloadPage({
 
   const handleSubmit = async () => {
     if (!fastMode && selectedItems.length === 0) return;
+    // [custom]
+    if (searchMode === "multi" && subscribe) {
+      setResultMessage("訂閱規則請切換回單一資源站建立");
+      return;
+    }
     setSubmitting(true);
     setResultMessage(null);
     try {
@@ -503,11 +546,39 @@ export default function DownloadPage({
         </div>
       )}
 
+      {/* [custom] 多站合併搜尋切換列 */}
+      <MultiSourceBar
+        mode={searchMode}
+        onModeChange={(nextMode) => {
+          setSearchMode(nextMode);
+          setResults([]);
+          setSelected(new Set());
+          setPreviews([]);
+          setMultiStatuses([]);
+          setHasSearched(false);
+          setResultMessage(null);
+          if (nextMode === "multi") {
+            setSubscribe(false);
+            setFastMode(false);
+          }
+        }}
+        sources={sources}
+        selectedSources={selectedMultiSources}
+        onToggleSource={(id) => {
+          setSelectedMultiSources((prev) =>
+            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+          );
+        }}
+        statuses={multiStatuses}
+        disabled={loading}
+      />
+
       {/* 5. UI 重构：全部替换为规整的下拉菜单 */}
       <div className="mb-4 flex flex-wrap items-center gap-3">
         {/* 数据源:强制二选一 */}
         <select
           value={source}
+          disabled={searchMode === "multi"}
           onChange={(e) => {
             const next = e.target.value;
             setSource(next);
@@ -630,7 +701,7 @@ export default function DownloadPage({
       </div>
       {currentCooldownMs && coolingDown && (
         <p className="mb-2 font-mono text-[11px] text-vermillion">
-          {source} 有防刷限流(短时间内搜太多次会被暂时拦截),已自动限制几秒钟再让你继续搜索
+          {searchMode === "multi" ? "所選站點" : source} 有防刷限流(短时间内搜太多次会被暂时拦截),已自动限制几秒钟再让你继续搜索
         </p>
       )}
       <p className="mb-4 font-mono text-[11px] text-muted">
@@ -684,6 +755,12 @@ export default function DownloadPage({
                     <span>{item.created_at && Number.isFinite(Date.parse(item.created_at))
                       ? new Date(item.created_at).toLocaleString("zh-CN", { hour12: false }) : "发布时间未知"}</span>
                     <span className="uppercase">{item.source}</span>
+                    {/* [custom] */}
+                    {item.also_in && item.also_in.length > 0 && (
+                      <span className="rounded bg-ink px-1.5 py-0.5 text-[10px] text-paper/80 ring-1 ring-inset ring-border">
+                        亦見於: {item.also_in.join(", ")}
+                      </span>
+                    )}
                   </div>
                 </div>
                 {item.detail_url && (
@@ -740,9 +817,15 @@ export default function DownloadPage({
         <div className="mb-6 flex flex-col gap-3 rounded-md border border-border bg-surface p-4">
           <ToggleRow
             label="RSS订阅"
-            description="按当前关键词/字幕组/画质持续订阅,以后新种子自动下载"
-            checked={subscribe}
+            description={
+              searchMode === "multi"
+                ? "訂閱規則請切換回單一資源站建立"
+                : "按当前关键词/字幕组/画质持续订阅,以后新种子自动下载"
+            }
+            checked={searchMode === "multi" ? false : subscribe}
+            disabled={searchMode === "multi"}
             onChange={(value) => {
+              if (searchMode === "multi") return;
               setSubscribe(value);
               if (!value) setFastMode(false);
               if (value) {
@@ -851,23 +934,26 @@ function ToggleRow({
   description,
   checked,
   onChange,
+  disabled = false,
 }: {
   label: string;
   description: string;
   checked: boolean;
   onChange: (v: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4">
+    <div className={`flex items-center justify-between gap-4 ${disabled ? "opacity-50" : ""}`}>
       <div>
         <div className="text-sm">{label}</div>
         <div className="font-mono text-[11px] text-muted">{description}</div>
       </div>
       <button
         type="button"
-        onClick={() => onChange(!checked)}
+        disabled={disabled}
+        onClick={() => !disabled && onChange(!checked)}
         aria-pressed={checked}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 disabled:cursor-not-allowed ${
           checked ? "bg-toggle-on" : "bg-border"
         }`}
       >

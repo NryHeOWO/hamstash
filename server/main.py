@@ -110,4 +110,6 @@ app.include_router(setup.router)     # QbittorrentSetupPage 首次引导
 app.include_router(backup.router)    # SettingsPage 备份与迁移
 app.include_router(media.router)     # 通用图片代理,跨页面复用
 app.include_router(subtitles.router)  # 媒体库手动字幕搜索和下载
+from custom import register_custom_routers  # [custom]
+register_custom_routers(app)  # [custom]
 

@@ -5,7 +5,9 @@ import {
   FolderOpen,
   ImageIcon,
   Info,
+  MessageSquareText, // [custom]
   Move,
+  Music, // [custom]
   Play,
   Settings2,
   Subtitles,
@@ -20,6 +22,9 @@ import CoverPickerDialog from "./CoverPickerDialog";
 import EntryPickerDialog, { type EntryPickerRequest } from "./EntryPickerDialog";
 import ImagePickerDialog from "./ImagePickerDialog";
 import SubtitleDialog from "./SubtitleDialog";
+import { useLibrarySettings } from "./settings"; // [custom]
+import DanmakuDialog from "../../custom/components/DanmakuDialog"; // [custom]
+import ThemesDrawer from "../../custom/components/ThemesDrawer"; // [custom]
 import { saveLibraryDetailSession } from "./session";
 import { cleanTitleFromFilename, compareSeasonNames, episodeLabel, isRegularSeasonBucket, sortCoverCandidates } from "./sort";
 import { HERO_BANNER_HEIGHT, type AnimeDetail, type AnimeMeta, type CoverCandidate, type Episode, type ImageKind, type LibraryAnime, type RegroupTarget, type StandaloneItem } from "./types";
@@ -62,6 +67,9 @@ export default function LibraryDetailView({
   const [relatedError, setRelatedError] = useState<string | null>(null);
   const [manageMode, setManageMode] = useState(false);
   const [subtitleTarget, setSubtitleTarget] = useState<{ label: string; title: string; episodes: Episode[]; bgmId: number | null } | null>(null);
+  const settings = useLibrarySettings(); // [custom]
+  const [themesOpen, setThemesOpen] = useState(false); // [custom]
+  const [danmakuTarget, setDanmakuTarget] = useState<{ episode: Episode; title: string; label: string } | null>(null); // [custom]
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -255,6 +263,15 @@ export default function LibraryDetailView({
                 <Info size={14} /> Bangumi介绍
               </button>
             )}
+            {!showRelated && (
+              <button
+                onClick={() => setThemesOpen(true)}
+                title="OP/ED 主題曲"
+                className="flex items-center gap-1.5 rounded-md border border-border bg-ink/60 px-3 py-1.5 font-mono text-xs text-muted backdrop-blur transition-colors hover:border-vermillion hover:text-vermillion"
+              >
+                <Music size={14} /> OP/ED
+              </button>
+            )} {/* [custom] */}
             {!showRelated && (
               <button
                 onClick={() => {
@@ -475,6 +492,18 @@ export default function LibraryDetailView({
                             })} className={btnGhost}>
                               <Subtitles size={14} /> 搜索并下载字幕
                             </button>
+                            <button
+                              onClick={() =>
+                                setDanmakuTarget({
+                                  episode: ep,
+                                  title: detail?.season_owners?.[seasonName]?.name || anime.display_title || anime.folder_name,
+                                  label: `${seasonName} · ${label ?? ep.filename}`,
+                                })
+                              }
+                              className={btnGhost}
+                            >
+                              <MessageSquareText size={14} /> 抓取彈幕
+                            </button> {/* [custom] */}
                           {
                           pendingDelete === ep.rel_path ? (
                             <div className="flex shrink-0 items-center gap-1.5">
@@ -516,6 +545,19 @@ export default function LibraryDetailView({
                                 </button>
                               ))}
                             <button
+                              onClick={() =>
+                                setDanmakuTarget({
+                                  episode: ep,
+                                  title: detail?.season_owners?.[seasonName]?.name || anime.display_title || anime.folder_name,
+                                  label: `${seasonName} · ${label ?? ep.filename}`,
+                                })
+                              }
+                              title="抓取 Bilibili / 巴哈姆特彈幕並產生 ASS"
+                              className={btnGhost}
+                            >
+                              <MessageSquareText size={14} /> 抓取彈幕
+                            </button> {/* [custom] */}
+                            <button
                               onClick={() => onPlay(ep)}
                               className={`${ep.is_watched ? btnGhost : btnPrimary} min-w-24`}
                             >
@@ -537,6 +579,23 @@ export default function LibraryDetailView({
       </div>
 
       {subtitleTarget && <SubtitleDialog {...subtitleTarget} onClose={() => setSubtitleTarget(null)} />}
+      {themesOpen && ( // [custom]
+        <ThemesDrawer
+          folderName={anime.folder_name}
+          displayTitle={anime.display_title || anime.folder_name}
+          bgmId={anime.bgm_id}
+          settings={settings}
+          onClose={() => setThemesOpen(false)}
+        />
+      )}
+      {danmakuTarget && ( // [custom]
+        <DanmakuDialog
+          episode={danmakuTarget.episode}
+          title={danmakuTarget.title}
+          label={danmakuTarget.label}
+          onClose={() => setDanmakuTarget(null)}
+        />
+      )}
       {entryRequest && (
         <EntryPickerDialog request={entryRequest} onClose={() => setEntryRequest(null)} onSaved={loadStandalones} />
       )}

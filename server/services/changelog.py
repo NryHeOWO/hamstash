@@ -5,13 +5,19 @@
 用户跳级升级(比如落后好几个版本)时看不到中间版本的内容——这个模块用来在
 运行时把"当前版本到目标版本之间"的所有版本说明拼出来,给设置页展示。
 """
+import os  # [custom]
 import re
 
 import httpx
 
+from custom.config import get_custom_setting  # [custom]
 from services.proxy import get_proxy_url, make_client
 
-CHANGELOG_URL = "https://raw.githubusercontent.com/Hamster-P/hamstash/master/CHANGELOG.md"
+CHANGELOG_URL = "https://raw.githubusercontent.com/NryHeOWO/hamstash/feat/custom/CHANGELOG.fork.md"  # [custom]
+
+
+def _resolve_changelog_url() -> str:  # [custom]
+    return (os.getenv("HAMSTASH_CHANGELOG_URL") or str(get_custom_setting("changelog_url") or "")).strip() or CHANGELOG_URL  # [custom]
 
 # 跟release.yml里CI用的正则同一个思路:按"## [版本号]"切段,截止到下一个"## "或文件结尾。
 _SECTION_RE = re.compile(
@@ -62,7 +68,7 @@ def _parse_sections(content: str) -> list[dict]:
 
 async def _fetch_changelog() -> str:
     async with make_client(get_proxy_url(), follow_redirects=True, timeout=10.0) as client:
-        resp = await client.get(CHANGELOG_URL)
+        resp = await client.get(_resolve_changelog_url())  # [custom]
         resp.raise_for_status()
         return resp.text
 

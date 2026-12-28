@@ -62,11 +62,24 @@ def _downloaded_video_paths(files: list[dict]) -> list[str]:
             and item.get("priority", 1) > 0 and item.get("progress", 1) >= 1]
 
 
+# [custom] 允许首次引导完成等时机立即唤醒整理循环,不必死等 300s 轮询间隔
+_organize_wake_event: asyncio.Event | None = None
+_last_logged_unknown_hashes: frozenset[str] = frozenset()
+
+
+def trigger_organize_now() -> None:
+    if _organize_wake_event is not None:
+        _organize_wake_event.set()
+
+
 async def organize_loop() -> None:
     """
     轮询间隔从设置读取,每轮都重新读一次,
     在设置页改完点保存不用重启容器就能生效。
     """
+    global _organize_wake_event
+    _organize_wake_event = asyncio.Event()
+    woken = False
     while True:
         try:
             db = SessionLocal()
@@ -84,27 +97,51 @@ async def organize_loop() -> None:
             interval = int(config_store.DEFAULTS["rename_poll_interval_seconds"])
 
         try:
-            await _organize_completed_torrents()
+            await _organize_completed_torrents(triggered=woken)
         except Exception as e:
             print(f"[ORGANIZE] 轮询整理任务出错: {e}")
 
-        await asyncio.sleep(interval)
+        _organize_wake_event.clear()
+        try:
+            await asyncio.wait_for(_organize_wake_event.wait(), timeout=interval)
+            woken = True
+        except asyncio.TimeoutError:
+            woken = False
 
 
-async def _organize_completed_torrents() -> None:
+async def _organize_completed_torrents(triggered: bool = False) -> None:
+    global _last_logged_unknown_hashes
     # 预检:整理第一步就要连本地 qBittorrent(下面 get_completed_torrents),qB 没起时
     # 直接给出明确提示并跳过本轮,而不是让它在下面抛出隐晦的 "All connection attempts failed"。
     # qB 连接不走代理,这里探不通就是 qB 本身没启动/端口不对,与代理无关。
     if not await qbittorrent_client.test_connection():
         print("[ORGANIZE] qBittorrent 未连接,跳过本轮整理")
         return
+    category = qbittorrent_client.get_default_category()  # [custom]
     db = SessionLocal()
     try:
-        torrents = await qbittorrent_client.get_completed_torrents(
-            "anime-hub", ORGANIZE_TAG, UNKNOWN_TAG
+        completed = await qbittorrent_client.get_completed_torrents(
+            category, ORGANIZE_TAG
         )
+        unknown_skipped = [
+            t for t in completed
+            if UNKNOWN_TAG in {tag.strip() for tag in (t.get("tags") or "").split(",")}
+        ]
+        unknown_hashes = frozenset(t.get("hash", "") for t in unknown_skipped)
+        if unknown_hashes != _last_logged_unknown_hashes:
+            _last_logged_unknown_hashes = unknown_hashes
+            if unknown_hashes:
+                print(
+                    f"[ORGANIZE] 跳过 {len(unknown_hashes)} 个已被标记 {UNKNOWN_TAG} 的已完成种子"
+                    f"(category={category}; 若与生产服务共用 qBittorrent 请设置独立 QBIT_CATEGORY): "
+                    f"{', '.join(sorted(unknown_hashes))}"
+                )
+        torrents = [t for t in completed if t not in unknown_skipped]
         if not torrents:
+            if triggered:
+                print(f"[ORGANIZE] 手动/引导唤醒整理检查完成: 当前无待整理种子 (category={category})")
             return
+        print(f"[ORGANIZE] 开始整理 {len(torrents)} 个已完成种子 (category={category})")
         # 本轮所有种子作为一个整体任务:期间挡住后台角标补算(它会读到搬到一半的目录、
         # 把偏小的数写回去盖掉每个种子整理完刚重算好的精确值),结束时 generation +1
         # 让读盘跨过本轮的补算结果作废。
@@ -801,6 +838,7 @@ async def _finish_torrent(torrent_hash: str, staging_folder_path: str) -> None:
 async def _organize_single_torrent(db: Session, torrent: dict) -> None:
     torrent_hash = torrent["hash"]
     if torrent.get("state") in {"moving", "error", "missingFiles"}:
+        print(f"[ORGANIZE] 种子处于 {torrent.get('state')} 状态,留到下一轮重试: hash={torrent_hash}")  # [custom]
         return  # 已完成下载不等于异步搬移完成；保留未整理标签等待下一轮。
 
     context = await _resolve_organize_context(db, torrent)
@@ -826,6 +864,7 @@ async def _organize_single_torrent(db: Session, torrent: dict) -> None:
         if not _refresh_episode_count(db, os.path.basename(target_root.replace("\\", "/").rstrip("/")), torrent_hash, videos):
             return
         await _finish_torrent(torrent_hash, staging_folder_path)
+        print(f"[ORGANIZE] 整理完成: hash={torrent_hash} target={target_root}")  # [custom]
         return
 
     try:
@@ -881,3 +920,4 @@ async def _organize_single_torrent(db: Session, torrent: dict) -> None:
     # 不管有没有文件失败,都打标签结束这一轮——失败文件的状态已经记进RenamedFile表,
     # 不会无限重试刷日志;后续要重跑,可以手动清掉这个标签(或者以后加个"重试"按钮)。
     await _finish_torrent(torrent_hash, staging_folder_path)
+    print(f"[ORGANIZE] 整理完成: hash={torrent_hash} target={target_root}")  # [custom]

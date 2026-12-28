@@ -16,6 +16,10 @@ _ADAPTERS: dict[str, SourceAdapter] = {
     for a in (DmhyAdapter(), AnimeGardenAdapter(), NyaaAdapter())
 }
 
+# [custom]
+from custom.sources import register_custom_sources
+register_custom_sources(_ADAPTERS)
+
 
 def get_source(source_id: str) -> SourceAdapter:
     """按 id 取 adapter。找不到抛 KeyError——注意:禁用某源只是在设置里把 enabled=false,

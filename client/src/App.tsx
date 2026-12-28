@@ -17,6 +17,8 @@ import "./index.css";
 import { API_BASE } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { notifyLibraryUpdated, requestLibraryScan } from "./librarySync";
+import DashboardPage from "./custom/pages/DashboardPage"; // [custom]
+import GptChanBackdropAndMascot from "./custom/themes/GptChanBackdropAndMascot"; // [custom]
 
 interface DownloadPrefill {
   keyword: string;
@@ -81,7 +83,7 @@ function AppContent() {
         // 启动时按设置页配置的"默认首页"打开对应tab,仅在这里应用一次
         // (之后用户在侧边栏手动切换不受这个设置影响)。
         if (
-          ["tracking", "search", "library", "movieLibrary"].includes(
+          ["dashboard", "tracking", "search", "library", "movieLibrary"].includes( // [custom]
             data.default_home_view,
           )
         ) {
@@ -266,6 +268,7 @@ function AppContent() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden">
+      <GptChanBackdropAndMascot /> {/* [custom] */}
       {libraryRootStatus !== null && !libraryRootStatus.accessible && (
         <div className="flex-shrink-0 border-b border-vermillion bg-vermillion/10 px-4 py-1.5 text-center font-mono text-[11px] text-vermillion">
           当前媒体库路径 {libraryRootStatus.path} 无法访问,请检查网络连接是否正常、磁盘/共享是否已挂载
@@ -284,6 +287,12 @@ function AppContent() {
           />
         ) : (
           <>
+            {view === "dashboard" && ( // [custom]
+              <DashboardPage
+                onSelectAnime={handleSelectAnime}
+                onOpenLibrary={() => goToView("library")}
+              />
+            )}
             {view === "tracking" && (
               <TrackingPage onSelectAnime={handleSelectAnime} />
             )}

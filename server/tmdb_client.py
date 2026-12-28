@@ -8,14 +8,21 @@ Bangumi不提供这些字段(没有横版背景图,也没有分级/标签/工作
 跟bangumi_client.py同一种风格:客户端本身无状态,不做缓存,每次请求各自开client;
 缓存下沉到调用方(services/anime_meta_resolver.py写AnimeMetaCache表)。
 """
+import os  # [custom]
+
 import httpx
 
+from custom.config import get_custom_setting  # [custom]
 from services.proxy import get_proxy_url, make_client
 
 BASE_URL = "https://api.themoviedb.org/3"
 IMAGE_BASE_URL = "https://image.tmdb.org/t/p"
 
 TMDB_API_KEY = "90549bd0f1c9cb7773ff2c009c6e9b16"
+
+
+def get_tmdb_api_key() -> str:  # [custom]
+    return (os.getenv("TMDB_API_KEY") or str(get_custom_setting("tmdb_api_key") or "")).strip() or TMDB_API_KEY  # [custom]
 
 HEADERS = {
     "User-Agent": "hamstash/0.1 (personal project)",
@@ -48,7 +55,7 @@ async def get_tv_detail(tmdb_id: int, season: int | None = None) -> dict:
         resp = await client.get(
             url,
             params={
-                "api_key": TMDB_API_KEY,
+                "api_key": get_tmdb_api_key(),  # [custom]
                 "language": "zh-CN",
                 "append_to_response": _APPEND,
                 "include_image_language": _IMAGE_LANGUAGES,
@@ -68,7 +75,7 @@ async def get_movie_detail(tmdb_id: int) -> dict:
         resp = await client.get(
             url,
             params={
-                "api_key": TMDB_API_KEY,
+                "api_key": get_tmdb_api_key(),  # [custom]
                 "language": "zh-CN",
                 "append_to_response": _APPEND_MOVIE,
                 "include_image_language": _IMAGE_LANGUAGES,
@@ -86,7 +93,7 @@ async def search_tv(query: str, year: int | None = None) -> dict | None:
     新番当天社区就可能建好条目,而AniDB/Fribb那边往往要等上一阵子才收录
     (实测"恶女不才，请多关照"这个案例,AniDB还没收录,但TMDB已经有条目了)。
     返回第一条搜索结果(TMDB自己按相关度排序),查不到返回None。"""
-    params = {"api_key": TMDB_API_KEY, "language": "zh-CN", "query": query}
+    params = {"api_key": get_tmdb_api_key(), "language": "zh-CN", "query": query}  # [custom]
     if year:
         params["first_air_date_year"] = year
     async with make_client(get_proxy_url(), follow_redirects=True) as client:
@@ -98,7 +105,7 @@ async def search_tv(query: str, year: int | None = None) -> dict | None:
 
 async def search_movie(query: str, year: int | None = None) -> dict | None:
     """跟search_tv同一套逻辑,查电影库,给剧场版/OVA当兜底。"""
-    params = {"api_key": TMDB_API_KEY, "language": "zh-CN", "query": query}
+    params = {"api_key": get_tmdb_api_key(), "language": "zh-CN", "query": query}  # [custom]
     if year:
         params["primary_release_year"] = year
     async with make_client(get_proxy_url(), follow_redirects=True) as client:

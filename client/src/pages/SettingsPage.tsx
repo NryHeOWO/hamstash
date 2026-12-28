@@ -5,14 +5,15 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import { AlertTriangle, CheckCircle2, XCircle, Loader2, Moon, Sun } from "lucide-react";
+import { AlertTriangle, CheckCircle2, XCircle, Loader2 } from "lucide-react"; // [custom]
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { useTheme } from "../theme/ThemeContext";
+import ThemeSelector from "../custom/themes/ThemeSelector"; // [custom]
+import CustomSettingsSection from "../custom/components/CustomSettingsSection"; // [custom]
 
 import { API_BASE } from "../api";
 const POLL_MINUTES_MIN = 1;
@@ -60,11 +61,11 @@ export interface SettingsPageHandle {
 }
 
 // 取值跟 Sidebar 的 View key 一致,App.tsx 启动时直接 setView(default_home_view)
-type DefaultHomeView = "tracking" | "search" | "library" | "movieLibrary";
+type DefaultHomeView = "dashboard" | "tracking" | "search" | "library" | "movieLibrary"; // [custom]
 
 // 设置页分类导航:"基础设置"是初次配置最常碰的几项(目录/代理/qBittorrent连接),
 // 默认打开;软件更新单独置顶、不进任何分类,进页面就看得到。
-type SettingsCategory = "basic" | "general" | "library" | "download" | "playback";
+type SettingsCategory = "basic" | "general" | "library" | "download" | "playback" | "custom"; // [custom]
 
 const SETTINGS_CATEGORIES: { id: SettingsCategory; label: string }[] = [
   { id: "basic", label: "基础设置" },
@@ -72,6 +73,7 @@ const SETTINGS_CATEGORIES: { id: SettingsCategory; label: string }[] = [
   { id: "library", label: "媒体库" },
   { id: "download", label: "下载与整理" },
   { id: "playback", label: "播放" },
+  { id: "custom", label: "Fork 擴展" }, // [custom]
 ];
 
 // 下载源配置(来自后端 GET /resources/sources):每个源的启用开关 + 可编辑的 URL 字段
@@ -196,7 +198,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             ? data.default_source
             : (validIds[0] ?? "dmhy"),
           defaultHomeView: (
-            ["tracking", "search", "library", "movieLibrary"] as const
+            ["dashboard", "tracking", "search", "library", "movieLibrary"] as const // [custom]
           ).includes(data.default_home_view)
             ? data.default_home_view
             : "tracking",
@@ -492,6 +494,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           onChange={(e) => setDefaultHomeView(e.target.value as DefaultHomeView)}
           className="rounded border border-border bg-ink px-2 py-1.5 font-mono text-xs text-paper outline-none focus:border-vermillion"
         >
+          <option value="dashboard">概覽統計</option> {/* [custom] */}
           <option value="tracking">追更页面</option>
           <option value="search">搜索页面</option>
           <option value="library">媒体库页面</option>
@@ -879,6 +882,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       </div>
         </>
       )}
+      {activeCategory === "custom" && <CustomSettingsSection />} {/* [custom] */}
         </div>
       </div>
     </div>
@@ -1043,42 +1047,8 @@ function ProxyTestSection({ proxyUrl, sourceIds }: { proxyUrl: string; sourceIds
 }
 
 function AppearanceSection() {
-  const { theme, setTheme } = useTheme();
-
-  return (
-    <div className="mb-6 rounded-md border border-border bg-surface p-4">
-      <div className="mb-1 text-sm">外观</div>
-      <p className="mb-3 font-mono text-[11px] text-muted">
-        切换界面的浅色/深色配色,立即生效,选择会保存在本机
-      </p>
-      <div className="flex gap-3">
-        <button
-          type="button"
-          onClick={() => setTheme("dark")}
-          className={`flex items-center gap-2 rounded-md border px-3 py-2 font-mono text-xs transition-colors ${
-            theme === "dark"
-              ? "border-vermillion text-vermillion"
-              : "border-border text-muted hover:border-vermillion hover:text-vermillion"
-          }`}
-        >
-          <Moon size={14} />
-          深色
-        </button>
-        <button
-          type="button"
-          onClick={() => setTheme("light")}
-          className={`flex items-center gap-2 rounded-md border px-3 py-2 font-mono text-xs transition-colors ${
-            theme === "light"
-              ? "border-vermillion text-vermillion"
-              : "border-border text-muted hover:border-vermillion hover:text-vermillion"
-          }`}
-        >
-          <Sun size={14} />
-          浅色
-        </button>
-      </div>
-    </div>
-  );
+  // [custom] render ThemeSelector (original Dark/Light + GPT娘 白龍/黑龍)
+  return <ThemeSelector />;
 }
 
 // 应用内更新:常驻显示当前版本(getVersion,应用内唯一能确认版本号的地方),

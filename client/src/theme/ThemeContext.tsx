@@ -5,15 +5,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
+// [custom]
+import { isValidTheme, resolveTheme } from "../custom/themes/registry";
 
-export type ThemeMode = "dark" | "light";
+// [custom] widened from "dark" | "light" to support custom theme registry ids
+export type ThemeMode = string;
 
 const STORAGE_KEY = "ui-theme";
 
 function getInitialTheme(): ThemeMode {
   if (typeof window === "undefined") return "dark";
   const stored = window.localStorage.getItem(STORAGE_KEY);
-  if (stored === "dark" || stored === "light") return stored;
+  // [custom] validate stored theme against registry before falling back to system preference
+  if (isValidTheme(stored)) return stored;
   return window.matchMedia("(prefers-color-scheme: light)").matches
     ? "light"
     : "dark";
@@ -27,13 +31,17 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [theme, setThemeState] = useState<ThemeMode>(getInitialTheme);
+
+  // [custom] resolve unknown theme IDs back to "dark"
+  const setTheme = (next: ThemeMode) => setThemeState(resolveTheme(next));
 
   useEffect(() => {
-    if (theme === "light") {
-      document.documentElement.dataset.theme = "light";
-    } else {
+    // [custom] keep deleting dataset.theme on original "dark" so :root applies untouched
+    if (theme === "dark") {
       delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = theme;
     }
     window.localStorage.setItem(STORAGE_KEY, theme);
   }, [theme]);

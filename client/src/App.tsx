@@ -17,6 +17,7 @@ import "./index.css";
 import { API_BASE } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { notifyLibraryUpdated, requestLibraryScan } from "./librarySync";
+import type { LibraryJumpTarget } from "./custom/api"; // [custom]
 import DashboardPage from "./custom/pages/DashboardPage"; // [custom]
 import GptChanBackdropAndMascot from "./custom/themes/GptChanBackdropAndMascot"; // [custom]
 
@@ -37,6 +38,7 @@ function App() {
 function AppContent() {
   const [view, setView] = useState<View>("tracking");
   const [selectedBgmId, setSelectedBgmId] = useState<number | null>(null);
+  const [libraryJumpTarget, setLibraryJumpTarget] = useState<LibraryJumpTarget | null>(null); // [custom]
   const [downloadPrefill, setDownloadPrefill] = useState<DownloadPrefill | null>(
     null,
   );
@@ -156,6 +158,7 @@ function AppContent() {
     setSelectedBgmId(null);
     setManualMatchFolder(null);
     setDetailReturnView(null);
+    setLibraryJumpTarget(null); // [custom]
     // 主动点侧边栏进(影视库)= 要全新网格,清掉"返回补番一览"的快照
     try {
       sessionStorage.removeItem("library_detail_session_v1");
@@ -163,6 +166,20 @@ function AppContent() {
       /* ignore */
     }
     setView(v);
+  };
+
+  // [custom] 從概覽儀表板直達媒體庫詳情與指定集數
+  const handleOpenLibraryItem = (target: LibraryJumpTarget) => {
+    setSelectedBgmId(null);
+    setManualMatchFolder(null);
+    setDetailReturnView(null);
+    try {
+      sessionStorage.removeItem("library_detail_session_v1");
+    } catch {
+      /* ignore */
+    }
+    setLibraryJumpTarget(target);
+    setView("library");
   };
 
   // 从追更/搜索/影视库点进详情页:记住当时所在的tab,详情页"返回"要回到这里
@@ -291,6 +308,7 @@ function AppContent() {
               <DashboardPage
                 onSelectAnime={handleSelectAnime}
                 onOpenLibrary={() => goToView("library")}
+                onOpenLibraryItem={handleOpenLibraryItem}
               />
             )}
             {view === "tracking" && (
@@ -321,6 +339,8 @@ function AppContent() {
               <LibraryPage
                 onSelectAnime={handleSelectAnime}
                 onManualMatch={handleManualMatch}
+                jumpTarget={libraryJumpTarget} // [custom]
+                onJumpHandled={() => setLibraryJumpTarget(null)} // [custom]
               />
             )}
             {view === "movieLibrary" && <MovieLibraryPage />}

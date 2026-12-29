@@ -39,7 +39,9 @@ try {
         Remove-Item -Recurse -Force $workPath
     }
 
+    # [custom] Explicitly collect lazy-imported custom.* routers/services/sources and Windows ctypes.wintypes.
     & $venvPython -m PyInstaller --onedir --name hamstash-server `
+        --collect-submodules custom --hidden-import ctypes --hidden-import ctypes.wintypes `
         --distpath "$backendOutDir" --workpath build --specpath . --noconfirm `
         run_service.py
 } finally {

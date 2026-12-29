@@ -77,25 +77,71 @@ export interface AnimeThemeSong {
   episodes: string;
 }
 
+export interface AnimeThemeTitleCandidate {
+  query: string;
+  label: string;
+  source: string;
+}
+
 export interface AnimeThemeLookupResult {
   anime_name: string;
   anime_slug: string;
   match_method: string;
+  data_source?: "animethemes" | "jikan" | "mal" | string;
+  mal_id?: number | null;
+  year?: number | null;
+  season?: string | null;
+  themes_loaded?: boolean;
   themes: AnimeThemeSong[];
 }
 
+export interface AnimeThemeSearchItem extends AnimeThemeLookupResult {}
+
 export interface AnimeThemeLookupResponse {
   result: AnimeThemeLookupResult | null;
+  title_candidates?: AnimeThemeTitleCandidate[];
+  error?: string | null;
+}
+
+export interface AnimeThemeSearchResponse {
+  items: AnimeThemeSearchItem[];
+}
+
+export interface LibraryJumpTarget {
+  folderName: string;
+  bgmId?: number | null;
+  season?: string | null;
+  filename?: string | null;
+}
+
+export interface UnwatchEpisodePayload {
+  folder_name: string;
+  filename: string;
+  rel_path: string | null;
+}
+
+export function unwatchEpisode(payload: UnwatchEpisodePayload): Promise<unknown> {
+  return customFetch<unknown>("/custom/library/unwatch", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function lookupAnimeThemes(params: {
   folderName?: string;
   bgmId?: number | null;
+  malId?: number | null;
   title?: string;
 }): Promise<AnimeThemeLookupResponse> {
   const qs = new URLSearchParams();
   if (params.folderName) qs.set("folder_name", params.folderName);
   if (params.bgmId) qs.set("bgm_id", String(params.bgmId));
+  if (params.malId) qs.set("mal_id", String(params.malId));
   if (params.title?.trim()) qs.set("title", params.title.trim());
   return customFetch<AnimeThemeLookupResponse>(`/custom/animethemes/lookup?${qs.toString()}`);
+}
+
+export function searchAnimeThemes(query: string): Promise<AnimeThemeSearchResponse> {
+  const qs = new URLSearchParams({ q: query.trim() });
+  return customFetch<AnimeThemeSearchResponse>(`/custom/animethemes/search?${qs.toString()}`);
 }

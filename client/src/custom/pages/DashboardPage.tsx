@@ -14,7 +14,7 @@ import {
   Rss,
   Sparkles,
 } from "lucide-react";
-import { customFetch } from "../api";
+import { customFetch, type LibraryJumpTarget } from "../api";
 import { proxiedImageUrl } from "../../utils/proxiedImage";
 import {
   DailyTrendChart,
@@ -49,6 +49,11 @@ interface RecentWatchedItem {
   bgm_id: number | null;
   cover_url: string | null;
   filename: string;
+  last_watched_filename?: string;
+  last_watched_label?: string;
+  watched_episode_count?: number;
+  total_episodes?: number | null;
+  is_completed?: boolean;
   watched_at: string | null;
 }
 
@@ -60,6 +65,8 @@ interface ContinueWatchingItem {
   watched_episode_count: number;
   episode_file_count: number;
   progress_percent: number;
+  next_season?: string | null;
+  next_episode_filename?: string | null;
 }
 
 interface DashboardSummary {
@@ -84,6 +91,7 @@ interface DashboardSummary {
 interface DashboardPageProps {
   onSelectAnime?: (bgmId: number) => void;
   onOpenLibrary?: () => void;
+  onOpenLibraryItem?: (target: LibraryJumpTarget) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -157,7 +165,7 @@ function CoverThumb({ coverUrl, title, className }: { coverUrl: string | null; t
   return <img src={src} alt={title} loading="lazy" className={`object-cover ${className}`} />;
 }
 
-export default function DashboardPage({ onSelectAnime, onOpenLibrary }: DashboardPageProps) {
+export default function DashboardPage({ onOpenLibrary, onOpenLibraryItem }: DashboardPageProps) {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -346,15 +354,20 @@ export default function DashboardPage({ onSelectAnime, onOpenLibrary }: Dashboar
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {data.continue_watching.map((item) => {
-              const clickable = item.bgm_id !== null && Boolean(onSelectAnime);
+              const clickable = Boolean(item.folder_name && onOpenLibraryItem);
               return (
                 <button
                   key={item.folder_name}
                   type="button"
                   disabled={!clickable}
                   onClick={() => {
-                    if (item.bgm_id !== null && onSelectAnime) {
-                      onSelectAnime(item.bgm_id);
+                    if (item.folder_name && onOpenLibraryItem) {
+                      onOpenLibraryItem({
+                        folderName: item.folder_name,
+                        bgmId: item.bgm_id,
+                        season: item.next_season,
+                        filename: item.next_episode_filename,
+                      });
                     }
                   }}
                   className={`flex gap-3 rounded-lg border border-border bg-ink/40 p-2.5 text-left transition-colors ${
@@ -403,16 +416,21 @@ export default function DashboardPage({ onSelectAnime, onOpenLibrary }: Dashboar
             <p className="py-6 text-center text-xs text-muted">尚無播放紀錄</p>
           ) : (
             <div className="divide-y divide-border/70">
-              {data.recent_watched.map((item, idx) => {
-                const clickable = item.bgm_id !== null && Boolean(onSelectAnime);
+              {data.recent_watched.slice(0, 5).map((item, idx) => {
+                const clickable = Boolean(item.folder_name && onOpenLibraryItem);
+                const episodeLabel = item.last_watched_label || item.filename;
+                const episodeTooltip = item.last_watched_filename || item.filename;
                 return (
                   <button
                     key={`${item.folder_name}-${item.filename}-${idx}`}
                     type="button"
                     disabled={!clickable}
                     onClick={() => {
-                      if (item.bgm_id !== null && onSelectAnime) {
-                        onSelectAnime(item.bgm_id);
+                      if (item.folder_name && onOpenLibraryItem) {
+                        onOpenLibraryItem({
+                          folderName: item.folder_name,
+                          bgmId: item.bgm_id,
+                        });
                       }
                     }}
                     className={`flex w-full items-center gap-3 py-2 text-left transition-colors ${
@@ -425,11 +443,22 @@ export default function DashboardPage({ onSelectAnime, onOpenLibrary }: Dashboar
                       className="h-11 w-8 shrink-0 rounded"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-paper" title={item.display_title}>
-                        {item.display_title}
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-xs font-medium text-paper" title={item.display_title}>
+                          {item.display_title}
+                        </span>
+                        {item.is_completed ? (
+                          <span className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                            已完成
+                          </span>
+                        ) : item.total_episodes != null && item.total_episodes > 0 ? (
+                          <span className="shrink-0 rounded border border-border bg-surface-hover px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                            觀看中 {item.watched_episode_count ?? 0}/{item.total_episodes}
+                          </span>
+                        ) : null}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-muted" title={item.filename}>
-                        {item.filename}
+                      <div className="truncate font-mono text-[11px] text-muted" title={episodeTooltip}>
+                        {episodeLabel}
                       </div>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted">

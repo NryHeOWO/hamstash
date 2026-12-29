@@ -7,17 +7,22 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+import re
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 import models
+from services import library_inventory
+from services.subtitles import episode_number
 
 _TREND_DAYS = 30
-_RECENT_WATCHED_LIMIT = 10
+_RECENT_WATCHED_LIMIT = 5
 _CONTINUE_WATCHING_LIMIT = 8
 _TOP_LIST_LIMIT = 10
 _RSS_WINDOW_DAYS = 7
+_SEASON_EP_LABEL_RE = re.compile(r"S\d{1,3}E\d{1,4}(?:\.\d+)?", re.IGNORECASE)
 
 
 def _to_local_date(value: datetime | None) -> date | None:
@@ -79,6 +84,79 @@ def _safe_rate(numerator: int, denominator: int) -> float:
     if denominator <= 0:
         return 0.0
     return round((numerator / denominator) * 100.0, 1)
+
+
+def _safe_episode_number(filename: str) -> float | None:
+    if not filename:
+        return None
+    try:
+        value = episode_number(Path(filename).stem)
+    except ValueError:
+        return None
+    return float(value) if value is not None else None
+
+
+def _season_from_rel_path(rel_path: str | None) -> str | None:
+    if not rel_path:
+        return None
+    parts = [part for part in rel_path.replace("\\", "/").split("/") if part]
+    if len(parts) >= 3:
+        return parts[1]
+    if len(parts) == 2:
+        return "Season 01"
+    return None
+
+
+def _format_episode_label(filename: str) -> str:
+    match = _SEASON_EP_LABEL_RE.search(filename)
+    if match:
+        return match.group(0).upper()
+    ep_num = _safe_episode_number(filename)
+    if ep_num is not None:
+        return f"第{int(ep_num)}話" if ep_num.is_integer() else f"第{ep_num:g}話"
+    return filename
+
+
+def _pick_next_episode(
+    item: models.LocalMedia,
+    watched_rows: list[Any],
+) -> tuple[str | None, str | None]:
+    inventory = library_inventory.load(item)
+    watched_names = {row.filename for row in watched_rows if row.filename}
+    latest_row = max(
+        watched_rows,
+        key=lambda r: (_to_sortable_ts(r.watched_at), r.id or 0),
+        default=None,
+    )
+    latest_filename = latest_row.filename if latest_row and latest_row.filename else None
+
+    if inventory:
+        real_episodes: list[tuple[tuple[float, str], str, str]] = []
+        rel_by_filename: dict[str, str] = {}
+        for rel_path, is_real in inventory.items():
+            norm_rel = rel_path.replace("\\", "/")
+            filename = norm_rel.rsplit("/", 1)[-1]
+            if not filename:
+                continue
+            rel_by_filename.setdefault(filename, norm_rel)
+            if is_real:
+                ep_num = _safe_episode_number(filename)
+                sort_key = (ep_num if ep_num is not None else 999999.0, filename.casefold())
+                real_episodes.append((sort_key, norm_rel, filename))
+        real_episodes.sort(key=lambda entry: entry[0])
+
+        for _, norm_rel, filename in real_episodes:
+            if filename not in watched_names:
+                return _season_from_rel_path(norm_rel), filename
+
+        if latest_filename:
+            return _season_from_rel_path(rel_by_filename.get(latest_filename)), latest_filename
+        if real_episodes:
+            _, norm_rel, filename = real_episodes[0]
+            return _season_from_rel_path(norm_rel), filename
+        return None, None
+
+    return None, latest_filename
 
 
 def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str, Any]:
@@ -203,11 +281,13 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
 
     day_counts: Counter[date] = Counter()
     latest_watch_ts_by_folder: dict[str, float] = {}
+    playback_by_folder: dict[str, list[Any]] = {}
     for row in playback_rows:
         watch_date = _to_local_date(row.watched_at)
         if watch_date is not None:
             day_counts[watch_date] += 1
         if row.folder_name:
+            playback_by_folder.setdefault(row.folder_name, []).append(row)
             ts = _to_sortable_ts(row.watched_at)
             if ts > latest_watch_ts_by_folder.get(row.folder_name, 0.0):
                 latest_watch_ts_by_folder[row.folder_name] = ts
@@ -229,19 +309,57 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
         key=lambda r: (_to_sortable_ts(r.watched_at), r.id or 0),
         reverse=True,
     )
-    recent_watched: list[dict[str, Any]] = []
-    for row in sorted_playback[:_RECENT_WATCHED_LIMIT]:
+    grouped_playback: dict[tuple[str, Any], list[Any]] = {}
+    latest_row_by_group: dict[tuple[str, Any], Any] = {}
+    for row in sorted_playback:
         folder_name = row.folder_name or ""
         media = media_by_folder.get(folder_name)
+        key = ("bgm", media.bgm_id) if (media and media.bgm_id is not None) else ("folder", folder_name)
+        if key not in latest_row_by_group:
+            latest_row_by_group[key] = row
+        grouped_playback.setdefault(key, []).append(row)
+
+    recent_watched: list[dict[str, Any]] = []
+    for key, latest_row in list(latest_row_by_group.items())[:_RECENT_WATCHED_LIMIT]:
+        folder_name = latest_row.folder_name or ""
+        media = media_by_folder.get(folder_name)
         display_title, bgm_id, cover_url = _display_info(media, folder_name)
+        group_rows = grouped_playback[key]
+        parsed_candidates = [
+            (ep_num, _to_sortable_ts(r.watched_at), r.id or 0, r.filename or "")
+            for r in group_rows
+            if r.filename and (ep_num := _safe_episode_number(r.filename)) is not None
+        ]
+        if parsed_candidates:
+            last_watched_filename = max(parsed_candidates, key=lambda c: (c[0], c[1], c[2]))[3]
+        else:
+            last_watched_filename = latest_row.filename or ""
+        last_watched_label = _format_episode_label(last_watched_filename)
+        if media and media.watched_episode_count is not None:
+            watched_episode_count = max(media.watched_episode_count or 0, 0)
+        else:
+            watched_episode_count = len({r.filename for r in group_rows if r.filename})
+        ep_total = (
+            media.episode_file_count
+            if media and media.episode_file_count and media.episode_file_count > 0
+            else None
+        )
+        is_completed = bool(
+            ep_total is not None and ep_total > 0 and watched_episode_count >= ep_total
+        )
         recent_watched.append(
             {
                 "folder_name": folder_name,
                 "display_title": display_title,
                 "bgm_id": bgm_id,
                 "cover_url": cover_url,
-                "filename": row.filename or "",
-                "watched_at": _to_iso(row.watched_at),
+                "filename": last_watched_filename,
+                "last_watched_filename": last_watched_filename,
+                "last_watched_label": last_watched_label,
+                "watched_episode_count": watched_episode_count,
+                "total_episodes": ep_total,
+                "is_completed": is_completed,
+                "watched_at": _to_iso(latest_row.watched_at),
             }
         )
 
@@ -268,6 +386,10 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
         display_title, bgm_id, cover_url = _display_info(item, item.folder_name)
         ep_watched = int(item.watched_episode_count or 0)
         ep_total = int(item.episode_file_count or 0)
+        next_season, next_episode_filename = _pick_next_episode(
+            item,
+            playback_by_folder.get(item.folder_name, []),
+        )
         continue_watching.append(
             {
                 "folder_name": item.folder_name,
@@ -277,6 +399,8 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
                 "watched_episode_count": ep_watched,
                 "episode_file_count": ep_total,
                 "progress_percent": _safe_rate(ep_watched, ep_total),
+                "next_season": next_season,
+                "next_episode_filename": next_episode_filename,
             }
         )
 

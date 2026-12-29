@@ -31,6 +31,10 @@
   - 精簡 `ThemesDrawer` 為純 OP/ED 分組清單，每列提供一鍵複製「歌名 - 歌手名」按鈕，且不因背景遮罩拖曳誤關。
 
 ### 修復
+- **AnimeThemes 503 容錯與 Jikan v4／MyAnimeList 自動備援**（`server/custom/services/animethemes_client.py`、`themes_download.py`、`ThemesDrawer.tsx`）：
+  - AnimeThemes.moe 回傳 `429`/`502`/`503` 時執行有限次數短退避重試並立即熔斷，自動備援改查 `Jikan API v4`（`/v4/anime/{mal_id}/themes` 與 `/v4/anime?q=...`）；若 Jikan 連線逾時則再自動備援直連 MyAnimeList（`/anime/{mal_id}` 與 `/search/prefix.json`）。
+  - 新增 `parse_mal_theme_string()` 解析編號、`feat.`、括號日文原名、`(CV: ...)` 與 `(eps ...)` 集數。
+  - 所有資料源皆失敗時拋出明確 `AnimeThemesError`，前端顯示真實錯誤訊息與重試按鈕（不再靜默顯示找不到資料），並於頁尾動態標示實際命中的資料來源（AnimeThemes.moe／Jikan／MyAnimeList）。
 - **彈幕搜尋、記憶對應、批量下載與 MKV 內封字幕合併**（`server/custom/`、`client/src/custom/`）：
   - 新增 `danmaku_titles.py`，以 `TMDB (zh-TW)` → `Bangumi infobox 別名（台灣／繁體優先）` → `簡轉繁` 順序解析台灣正式譯名（附記憶體快取與副標題精簡關鍵字，保留 `Re:` 等短前綴），於 `DanmakuDialog` 巴哈分頁自動預填並提供一鍵候選譯名標籤。
   - 新增 `danmaku_mappings.py`（獨立 `danmaku_mappings.json` 原子讀寫），依番劇 `bgm_id + season` 記憶上次選用的 B 站／巴哈作品，開啟同番其他集或批量視窗時自動帶出。

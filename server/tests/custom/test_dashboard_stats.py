@@ -1,19 +1,22 @@
 """Unit tests for the read-only Home Statistics Dashboard service and router."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 import models
 from custom.routers.dashboard import router as dashboard_router
+from custom.routers.library_custom import router as library_custom_router
 from custom.services.dashboard_stats import get_dashboard_summary
-from database import Base
+from database import Base, get_db
 from schemas import SettingsUpdate
 
 
@@ -335,19 +338,31 @@ class DashboardStatsTests(unittest.TestCase):
         self.assertEqual(summary["watched_last_30_days"], 4)
         self.assertEqual(summary["current_streak_days"], 3)
 
-        # Recent watched excludes stale record and uses cover_bgm_id override for Frieren
+        # Recent watched deduplicates per anime, excludes stale record, and uses cover_bgm_id override
         recent = summary["recent_watched"]
-        self.assertEqual(len(recent), 4)
+        self.assertEqual(len(recent), 2)
         self.assertEqual(recent[0]["filename"], "S01E06.mkv")
+        self.assertEqual(recent[0]["last_watched_filename"], "S01E06.mkv")
+        self.assertEqual(recent[0]["last_watched_label"], "S01E06")
         self.assertEqual(recent[0]["display_title"], "Frieren")
         self.assertEqual(recent[0]["cover_url"], "https://img/102.jpg")
+        self.assertEqual(recent[0]["watched_episode_count"], 6)
+        self.assertEqual(recent[0]["total_episodes"], 12)
+        self.assertFalse(recent[0]["is_completed"])
+        self.assertEqual(recent[1]["folder_name"], "meshi")
+        self.assertEqual(recent[1]["last_watched_label"], "S01E10")
+        self.assertTrue(recent[1]["is_completed"])
         self.assertNotIn("stale.mkv", [item["filename"] for item in recent])
 
         # Continue watching orders Frieren (non-stale playback) ahead of extra_wip (activity only)
         cw = summary["continue_watching"]
         self.assertEqual([item["folder_name"] for item in cw], ["frieren", "extra_wip"])
         self.assertEqual(cw[0]["progress_percent"], 50.0)
+        self.assertEqual(cw[0]["next_season"], None)
+        self.assertEqual(cw[0]["next_episode_filename"], "S01E06.mkv")
         self.assertEqual(cw[1]["progress_percent"], 25.0)
+        self.assertEqual(cw[1]["next_season"], None)
+        self.assertEqual(cw[1]["next_episode_filename"], None)
 
         # Metadata breakdowns
         self.assertEqual(summary["top_genres"][0], {"name": "Comedy", "count": 2})
@@ -367,10 +382,232 @@ class DashboardStatsTests(unittest.TestCase):
         summary = get_dashboard_summary(self.db, today=today)
         self.assertEqual(summary["current_streak_days"], 35)
 
+    def test_continue_watching_next_episode_and_fallback(self) -> None:
+        now_local = datetime.now()
+        inv_unwatched = {
+            "version": 1,
+            "files": {
+                "show_a/Specials/SP01.mkv": False,
+                "show_a/Season 01/Show S01E03.mkv": True,
+                "show_a/Season 01/Show S01E01.mkv": True,
+                "show_a/Season 01/Show S01E02.mkv": True,
+                "show_a/root_04.mkv": True,
+            },
+        }
+        inv_all_watched = {
+            "version": 1,
+            "files": {
+                "show_b/Season 02/Ep01.mkv": True,
+                "show_b/Season 02/Ep02.mkv": True,
+            },
+        }
+        self.db.add_all(
+            [
+                models.LocalMedia(
+                    folder_name="show_a",
+                    bgm_id=401,
+                    episode_file_count=4,
+                    watched_episode_count=1,
+                    episode_file_inventory=json.dumps(inv_unwatched),
+                ),
+                models.LocalMedia(
+                    folder_name="show_b",
+                    bgm_id=402,
+                    episode_file_count=3,
+                    watched_episode_count=2,
+                    episode_file_inventory=json.dumps(inv_all_watched),
+                ),
+                models.LocalMedia(
+                    folder_name="show_root",
+                    bgm_id=None,
+                    episode_file_count=2,
+                    watched_episode_count=1,
+                    episode_file_inventory=json.dumps(
+                        {"version": 1, "files": {"show_root/01.mkv": True, "show_root/02.mkv": True}}
+                    ),
+                ),
+                models.PlaybackRecord(
+                    folder_name="show_a",
+                    filename="Show S01E01.mkv",
+                    watched_at=now_local,
+                    is_stale=False,
+                ),
+                models.PlaybackRecord(
+                    folder_name="show_b",
+                    filename="Ep01.mkv",
+                    watched_at=now_local - timedelta(hours=2),
+                    is_stale=False,
+                ),
+                models.PlaybackRecord(
+                    folder_name="show_b",
+                    filename="Ep02.mkv",
+                    watched_at=now_local - timedelta(hours=1),
+                    is_stale=False,
+                ),
+                models.PlaybackRecord(
+                    folder_name="show_root",
+                    filename="01.mkv",
+                    watched_at=now_local - timedelta(hours=3),
+                    is_stale=False,
+                ),
+            ]
+        )
+        self.db.commit()
+
+        cw = {item["folder_name"]: item for item in get_dashboard_summary(self.db)["continue_watching"]}
+        self.assertEqual(cw["show_a"]["bgm_id"], 401)
+        self.assertEqual(cw["show_a"]["next_season"], "Season 01")
+        self.assertEqual(cw["show_a"]["next_episode_filename"], "Show S01E02.mkv")
+
+        # When all real episodes in inventory are watched, fall back to most recently watched filename
+        self.assertEqual(cw["show_b"]["next_season"], "Season 02")
+        self.assertEqual(cw["show_b"]["next_episode_filename"], "Ep02.mkv")
+
+        # Files directly under folder root default to Season 01
+        self.assertEqual(cw["show_root"]["next_season"], "Season 01")
+        self.assertEqual(cw["show_root"]["next_episode_filename"], "02.mkv")
+
+    def test_recent_watched_dedup_cap_highest_ep_and_completed(self) -> None:
+        base = datetime(2026, 6, 15, 12, 0, 0)
+        self.db.add_all(
+            [
+                models.AnimeCatalog(bgm_id=501, title="Dup Show"),
+                models.LocalMedia(folder_name="dup_a", bgm_id=501, episode_file_count=12, watched_episode_count=12),
+                models.LocalMedia(folder_name="dup_b", bgm_id=501, episode_file_count=12, watched_episode_count=12),
+                models.LocalMedia(folder_name="cn_ep", bgm_id=None, episode_file_count=10, watched_episode_count=3),
+                models.LocalMedia(folder_name="s3", bgm_id=503, episode_file_count=12, watched_episode_count=2),
+                models.LocalMedia(folder_name="s4", bgm_id=504, episode_file_count=12, watched_episode_count=2),
+                models.LocalMedia(folder_name="s5", bgm_id=505, episode_file_count=12, watched_episode_count=2),
+                models.LocalMedia(folder_name="s6", bgm_id=506, episode_file_count=12, watched_episode_count=2),
+            ]
+        )
+        # Rewatched E01 after E08 on same bgm_id across two folders -> should keep E08 and dedupe to 1
+        self.db.add_all(
+            [
+                models.PlaybackRecord(folder_name="dup_a", filename="Show S01E08.mkv", watched_at=base - timedelta(minutes=30)),
+                models.PlaybackRecord(folder_name="dup_b", filename="Show S01E01.mkv", watched_at=base),
+                models.PlaybackRecord(folder_name="cn_ep", filename="某番 第03話.mkv", watched_at=base - timedelta(minutes=5)),
+                models.PlaybackRecord(folder_name="s3", filename="raw.mkv", watched_at=base - timedelta(minutes=10)),
+                models.PlaybackRecord(folder_name="s4", filename="S01E04.mkv", watched_at=base - timedelta(minutes=15)),
+                models.PlaybackRecord(folder_name="s5", filename="S01E05.mkv", watched_at=base - timedelta(minutes=20)),
+                models.PlaybackRecord(folder_name="s6", filename="S01E06.mkv", watched_at=base - timedelta(minutes=25)),
+            ]
+        )
+        self.db.commit()
+
+        recent = get_dashboard_summary(self.db, today=date(2026, 6, 15))["recent_watched"]
+        self.assertEqual(len(recent), 5)
+        self.assertEqual(recent[0]["bgm_id"], 501)
+        self.assertEqual(recent[0]["last_watched_filename"], "Show S01E08.mkv")
+        self.assertEqual(recent[0]["filename"], "Show S01E08.mkv")
+        self.assertEqual(recent[0]["last_watched_label"], "S01E08")
+        self.assertTrue(recent[0]["is_completed"])
+
+        self.assertEqual(recent[1]["folder_name"], "cn_ep")
+        self.assertEqual(recent[1]["last_watched_label"], "第3話")
+        self.assertEqual(recent[1]["watched_episode_count"], 3)
+        self.assertEqual(recent[1]["total_episodes"], 10)
+        self.assertFalse(recent[1]["is_completed"])
+
+        # Unparseable filename falls back verbatim
+        self.assertEqual(recent[2]["last_watched_label"], "raw.mkv")
+        self.assertNotIn(506, [item["bgm_id"] for item in recent])
+
+    def test_custom_unwatch_endpoint(self) -> None:
+        t1 = datetime(2026, 6, 10, 20, 0, 0)
+        t2 = datetime(2026, 6, 11, 20, 0, 0)
+        inv = {
+            "version": 1,
+            "files": {
+                "unwatch_show/Season 01/S01E01.mkv": True,
+                "unwatch_show/Season 01/S01E02.mkv": True,
+            },
+        }
+        self.db.add_all(
+            [
+                models.LocalMedia(
+                    folder_name="unwatch_show",
+                    episode_file_count=2,
+                    watched_episode_count=2,
+                    latest_activity_at=t2,
+                    episode_file_inventory=json.dumps(inv),
+                ),
+                models.PlaybackRecord(folder_name="unwatch_show", filename="S01E01.mkv", watched_at=t1, is_stale=False),
+                models.PlaybackRecord(folder_name="unwatch_show", filename="S01E02.mkv", watched_at=t2, is_stale=False),
+            ]
+        )
+        self.db.commit()
+
+        app = FastAPI()
+        app.include_router(library_custom_router)
+
+        def _override_db():
+            session = self.Session()
+            try:
+                yield session
+            finally:
+                session.close()
+
+        app.dependency_overrides[get_db] = _override_db
+        client = TestClient(app)
+
+        resp = client.post(
+            "/custom/library/unwatch",
+            json={
+                "folder_name": "unwatch_show",
+                "filename": "S01E02.mkv",
+                "rel_path": "unwatch_show/Season 01/S01E02.mkv",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "success")
+
+        self.db.expire_all()
+        media = self.db.query(models.LocalMedia).filter_by(folder_name="unwatch_show").first()
+        remaining = self.db.query(models.PlaybackRecord).filter_by(folder_name="unwatch_show").all()
+        self.assertEqual([r.filename for r in remaining], ["S01E01.mkv"])
+        self.assertEqual(media.watched_episode_count, 1)
+        self.assertEqual(media.latest_activity_at, t1)
+
+        # Idempotent when record does not exist
+        resp2 = client.post(
+            "/custom/library/unwatch",
+            json={"folder_name": "unwatch_show", "filename": "S01E02.mkv", "rel_path": None},
+        )
+        self.assertEqual(resp2.status_code, 200)
+        self.db.expire_all()
+        media = self.db.query(models.LocalMedia).filter_by(folder_name="unwatch_show").first()
+        self.assertEqual(media.watched_episode_count, 1)
+
+        # Preserve newer file activity timestamp when another active watch record remains
+        newer_file_ts = datetime(2026, 6, 12, 10, 0, 0)
+        self.db.add(
+            models.PlaybackRecord(
+                folder_name="unwatch_show",
+                filename="S01E02.mkv",
+                watched_at=t2,
+                is_stale=False,
+            )
+        )
+        media.latest_activity_at = newer_file_ts
+        self.db.commit()
+        resp3 = client.post(
+            "/custom/library/unwatch",
+            json={"folder_name": "unwatch_show", "filename": "S01E02.mkv", "rel_path": None},
+        )
+        self.assertEqual(resp3.status_code, 200)
+        self.db.expire_all()
+        media = self.db.query(models.LocalMedia).filter_by(folder_name="unwatch_show").first()
+        self.assertEqual(media.watched_episode_count, 1)
+        self.assertEqual(media.latest_activity_at, newer_file_ts)
+
     def test_router_and_settings_schema_allow_dashboard(self) -> None:
         app = FastAPI()
         app.include_router(dashboard_router)
-        self.assertIn("/custom/dashboard/summary", app.openapi()["paths"])
+        app.include_router(library_custom_router)
+        paths = app.openapi()["paths"]
+        self.assertIn("/custom/dashboard/summary", paths)
+        self.assertIn("/custom/library/unwatch", paths)
 
         settings = SettingsUpdate(
             download_root="D:/Downloads",

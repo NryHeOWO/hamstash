@@ -5,6 +5,7 @@ import type { BangumiSubject } from "../components/BangumiResultsList";
 import { proxiedImageUrl } from "../utils/proxiedImage";
 import { API_BASE } from "../api";
 import { LIBRARY_UPDATED, LIBRARY_SCAN_STATE, libraryScanState, requestLibraryScan } from "../librarySync";
+import type { LibraryJumpTarget } from "../custom/api"; // [custom]
 import CoverPickerDialog from "./library/CoverPickerDialog";
 import LibraryDetailView from "./library/LibraryDetailView";
 import { loadAnimeMeta } from "./library/meta";
@@ -20,14 +21,17 @@ import { btnGhost, btnPrimary, countBadge, pageSub, pageTitle, posterFrame, post
 interface LibraryPageProps {
   onSelectAnime?: (bgmId: number) => void;
   onManualMatch?: (folderName: string) => void;
+  jumpTarget?: LibraryJumpTarget | null; // [custom]
+  onJumpHandled?: () => void; // [custom]
 }
 
-export default function LibraryPage({ onSelectAnime, onManualMatch }: LibraryPageProps) {
+export default function LibraryPage({ onSelectAnime, onManualMatch, jumpTarget, onJumpHandled }: LibraryPageProps) {
   const settings = useLibrarySettings();
   // 从介绍页回来时，第一次渲染就进详情，避免先闪一下网格再跳进去。
   const [restored] = useState(() => takeLibraryDetailSession());
   const [animes, setAnimes] = useState<LibraryAnime[]>([]);
   const [selectedAnime, setSelectedAnime] = useState<LibraryAnime | null>(restored?.anime ?? null);
+  const [pendingDetailJump, setPendingDetailJump] = useState<{ season?: string | null; filename?: string | null } | null>(null); // [custom]
   const [detail, setDetail] = useState<AnimeDetail | null>(null);
   const [animeMeta, setAnimeMeta] = useState<AnimeMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -250,10 +254,73 @@ export default function LibraryPage({ onSelectAnime, onManualMatch }: LibraryPag
 
   const handleBack = () => {
     setSelectedAnime(null);
+    setPendingDetailJump(null); // [custom]
     setDetail(null);
     setAnimeMeta(null);
     // 详情页里可能看过或删过分集，返回时用数据库里的最新计数覆盖卡片上的旧值。
     fetchAnimes(true);
+  };
+
+  // [custom] 處理從儀表板傳入的作品／集數跳轉目標
+  useEffect(() => {
+    if (!jumpTarget || loading) return;
+    const match =
+      animes.find((a) => a.folder_name === jumpTarget.folderName) ??
+      (jumpTarget.bgmId != null ? animes.find((a) => a.bgm_id === jumpTarget.bgmId) : undefined);
+    if (match) {
+      openDetail(match);
+      setPendingDetailJump(
+        jumpTarget.season || jumpTarget.filename
+          ? { season: jumpTarget.season, filename: jumpTarget.filename }
+          : null,
+      );
+    }
+    onJumpHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTarget, loading, animes]);
+
+  // [custom] 標為未看後即時更新詳情與未看角標
+  const handleEpisodeUnwatched = (ep: Episode, _seasonName: string) => {
+    const current = detailRef.current;
+    const folderName = selectedAnime?.folder_name;
+    if (!folderName) return;
+    const wasWatchedRealEp =
+      !!current &&
+      current.folder_name === folderName &&
+      Object.entries(current.seasons).some(
+        ([season, eps]) =>
+          !/^other$|^specials\/others$/i.test(season) && eps.some((item) => item.filename === ep.filename && item.is_watched),
+      );
+    const unmarkSeasons = (prev: AnimeDetail): AnimeDetail => {
+      const newSeasons = { ...prev.seasons };
+      for (const season in newSeasons) {
+        newSeasons[season] = newSeasons[season].map((item) =>
+          item.filename === ep.filename ? { ...item, is_watched: false, watched_at: undefined } : item,
+        );
+      }
+      return { ...prev, seasons: newSeasons };
+    };
+    if (current && current.folder_name === folderName) {
+      const next = unmarkSeasons(current);
+      detailRef.current = next;
+      setDetail(next);
+    } else {
+      setDetail((prev) => {
+        if (!prev || prev.folder_name !== folderName) return prev;
+        const next = unmarkSeasons(prev);
+        detailRef.current = next;
+        return next;
+      });
+    }
+    if (wasWatchedRealEp) {
+      setAnimes((prev) =>
+        prev.map((anime) =>
+          anime.folder_name === folderName
+            ? { ...anime, unwatched_count: anime.unwatched_count + 1 }
+            : anime,
+        ),
+      );
+    }
   };
 
   const deleteAnime = async (folderName: string) => {
@@ -317,6 +384,9 @@ export default function LibraryPage({ onSelectAnime, onManualMatch }: LibraryPag
           onBack={handleBack}
           onSelectAnime={onSelectAnime}
           onPlay={playEpisode}
+          initialJumpTarget={pendingDetailJump} // [custom]
+          onJumpConsumed={() => setPendingDetailJump(null)} // [custom]
+          onEpisodeUnwatched={handleEpisodeUnwatched} // [custom]
           onEpisodeRemoved={(relPath) => {
             setDetail((prev) => {
               if (!prev) return prev;

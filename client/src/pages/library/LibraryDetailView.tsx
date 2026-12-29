@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import {
   ArrowLeft,
   CheckCircle2,
+  EyeOff, // [custom]
   FolderOpen,
   ImageIcon,
   Info,
+  Loader2, // [custom]
   MessageSquareText, // [custom]
   Move,
   Music, // [custom]
@@ -22,6 +24,7 @@ import CoverPickerDialog from "./CoverPickerDialog";
 import EntryPickerDialog, { type EntryPickerRequest } from "./EntryPickerDialog";
 import ImagePickerDialog from "./ImagePickerDialog";
 import SubtitleDialog from "./SubtitleDialog";
+import { unwatchEpisode } from "../../custom/api"; // [custom]
 import BatchDanmakuDialog from "../../custom/components/BatchDanmakuDialog"; // [custom]
 import DanmakuDialog from "../../custom/components/DanmakuDialog"; // [custom]
 import ThemesDrawer from "../../custom/components/ThemesDrawer"; // [custom]
@@ -45,6 +48,9 @@ export default function LibraryDetailView({
   onEpisodeRemoved,
   onReloadMeta,
   onOpenRegroup,
+  initialJumpTarget, // [custom]
+  onJumpConsumed, // [custom]
+  onEpisodeUnwatched, // [custom]
 }: {
   anime: LibraryAnime;
   detail: AnimeDetail | null;
@@ -60,6 +66,9 @@ export default function LibraryDetailView({
   onEpisodeRemoved: (relPath: string) => void;
   onReloadMeta: () => void;
   onOpenRegroup: (target: RegroupTarget) => void;
+  initialJumpTarget?: { season?: string | null; filename?: string | null } | null; // [custom]
+  onJumpConsumed?: () => void; // [custom]
+  onEpisodeUnwatched?: (ep: Episode, seasonName: string) => void; // [custom]
 }) {
   const [showRelated, setShowRelated] = useState(initialShowRelated);
   const [related, setRelated] = useState<BangumiSubject[]>(initialRelated);
@@ -87,6 +96,13 @@ export default function LibraryDetailView({
   const [introChecking, setIntroChecking] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const seasonRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const episodeRefs = useRef<Record<string, HTMLDivElement | null>>({}); // [custom]
+  const [highlightedFilename, setHighlightedFilename] = useState<string | null>(null); // [custom]
+  const [highlightedSeason, setHighlightedSeason] = useState<string | null>(null); // [custom]
+  const [unwatchingKey, setUnwatchingKey] = useState<string | null>(null); // [custom]
+  const [unwatchError, setUnwatchError] = useState<string | null>(null); // [custom]
+  const highlightTimerRef = useRef<number | null>(null); // [custom]
+  const jumpTargetKeyRef = useRef<string | null>(null); // [custom]
 
   // 只为了分集按钮知道哪些文件已经进了剧场版列表，不渲染剧场版页。
   const loadStandalones = () => {
@@ -105,6 +121,69 @@ export default function LibraryDetailView({
     const timer = window.setTimeout(() => setDanmakuNotice(null), 6000);
     return () => window.clearTimeout(timer);
   }, [danmakuNotice]);
+
+  useEffect(() => { // [custom]
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => { // [custom]
+    if (!initialJumpTarget) {
+      jumpTargetKeyRef.current = null;
+      return;
+    }
+    if (detailLoading || !detail) return;
+    const key = `${detail.folder_name}::${initialJumpTarget.season ?? ""}::${initialJumpTarget.filename ?? ""}`;
+    if (jumpTargetKeyRef.current === key) return;
+    jumpTargetKeyRef.current = key;
+
+    const targetFile = initialJumpTarget.filename ?? null;
+    const targetSeason = initialJumpTarget.season ?? null;
+    const epEl = targetFile ? episodeRefs.current[targetFile] : null;
+    const seasonEl = targetSeason ? seasonRefs.current[targetSeason] : null;
+
+    if (epEl) {
+      epEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedFilename(targetFile);
+      setHighlightedSeason(null);
+    } else if (seasonEl) {
+      seasonEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedSeason(targetSeason);
+      setHighlightedFilename(null);
+    } else {
+      onJumpConsumed?.();
+      return;
+    }
+
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedFilename(null);
+      setHighlightedSeason(null);
+      highlightTimerRef.current = null;
+      onJumpConsumed?.();
+    }, 2000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialJumpTarget, detailLoading, detail]);
+
+  const handleUnwatch = async (ep: Episode, seasonName: string) => { // [custom]
+    if (unwatchingKey) return;
+    setUnwatchingKey(ep.rel_path);
+    setUnwatchError(null);
+    try {
+      await unwatchEpisode({
+        folder_name: anime.folder_name,
+        filename: ep.filename,
+        rel_path: ep.rel_path || null,
+      });
+      onEpisodeUnwatched?.(ep, seasonName);
+      setDanmakuNotice(`已將「${episodeLabel(ep.filename) ?? ep.filename}」標為未看`);
+    } catch (err) {
+      setUnwatchError(err instanceof Error ? err.message : "標為未看失敗");
+    } finally {
+      setUnwatchingKey(null);
+    }
+  };
 
   const addedRelPaths = useMemo(() => new Set(standalones.map((item) => item.rel_path)), [standalones]);
 
@@ -293,6 +372,7 @@ export default function LibraryDetailView({
                 onClick={() => {
                   setManageMode((value) => !value);
                   setPendingDelete(null);
+                  setUnwatchError(null); // [custom]
                 }}
                 title={manageMode ? "结束管理" : "管理"}
                 className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-mono text-xs backdrop-blur transition-colors ${
@@ -347,6 +427,7 @@ export default function LibraryDetailView({
               </>
             )}
             {deleteError && <span className="font-mono text-[11px] text-vermillion">删除失败: {deleteError}</span>}
+            {unwatchError && <span className="font-mono text-[11px] text-vermillion">標為未看失敗: {unwatchError}</span>} {/* [custom] */}
           </div>
 
           {/* 有真图时，海报和简介在按钮行下方的剩余高度里居中。没有真图就按普通文档流排。 */}
@@ -436,7 +517,9 @@ export default function LibraryDetailView({
                   seasonRefs.current[seasonName] = el;
                 }}
                 style={{ scrollMarginTop: 16 }}
-                className="rounded-lg border border-border bg-surface p-4"
+                className={`rounded-lg border border-border bg-surface p-4 transition-all ${
+                  highlightedSeason === seasonName ? "ring-2 ring-vermillion bg-vermillion/10" : ""
+                }`}
               >
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
                   <h3 className="font-display text-lg text-vermillion">
@@ -483,7 +566,12 @@ export default function LibraryDetailView({
                     return (
                       <div
                         key={ep.rel_path}
-                        className="flex items-center justify-between gap-3 rounded-md px-2 py-2 transition-colors hover:bg-paper/5"
+                        ref={(el) => {
+                          episodeRefs.current[ep.filename] = el;
+                        }}
+                        className={`flex items-center justify-between gap-3 rounded-md px-2 py-2 transition-all hover:bg-paper/5 ${
+                          highlightedFilename === ep.filename ? "ring-2 ring-vermillion bg-vermillion/15" : ""
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex min-w-0 items-center gap-2">
@@ -522,6 +610,18 @@ export default function LibraryDetailView({
                             >
                               <MessageSquareText size={14} /> 抓取彈幕
                             </button> {/* [custom] */}
+                            {ep.is_watched && (
+                              <button
+                                type="button"
+                                disabled={unwatchingKey === ep.rel_path}
+                                onClick={() => void handleUnwatch(ep, seasonName)}
+                                title="將此集標記為未看"
+                                className={btnGhost}
+                              >
+                                {unwatchingKey === ep.rel_path ? <Loader2 size={14} className="animate-spin" /> : <EyeOff size={14} />}
+                                標為未看
+                              </button>
+                            )} {/* [custom] */}
                           {
                           pendingDelete === ep.rel_path ? (
                             <div className="flex shrink-0 items-center gap-1.5">

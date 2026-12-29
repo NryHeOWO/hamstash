@@ -23,13 +23,30 @@ class DanmakuItem:
 
 @dataclass(slots=True)
 class DanmakuOptions:
-    """Rendering and timing configuration for ASS generation."""
+    """Rendering, layout, density, and filtering configuration for ASS generation."""
 
-    font_name: str = "Microsoft YaHei"
-    font_size: int = 36
-    opacity: float = 0.8
-    area_ratio: float = 0.75
-    scroll_duration_sec: float = 10.0
+    font_name: str = "Microsoft JhengHei"
+    bold: bool = True
+    font_size: int = 34
+    outline: float = 1.5
+    shadow: float = 0.0
+    opacity: float = 80.0
+    scroll_duration: float = 14.0
+    fixed_duration: float = 4.0
+    screen_area: float = 45.0
+    line_height_scale: float = 1.25
+    horizontal_gap: int = 60
+    margin_top: int = 12
+    density_percent: int = 100
+    overflow_mode: str = "drop"
+    top_mode: str = "keep"
+    bottom_mode: str = "hide"
+    allow_color: bool = True
+    dedup_window_sec: float = 3.0
+    blocked_keywords: tuple[str, ...] | list[str] = ()
+    # Legacy aliases preserved for backward compatibility with older callers/tests.
+    area_ratio: float | None = None
+    scroll_duration_sec: float | None = None
     max_density: int = 0
     time_offset_sec: float = 0.0
     play_res_x: int = 1920

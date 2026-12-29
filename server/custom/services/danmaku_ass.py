@@ -57,11 +57,31 @@ def rgb_to_ass_bgr(color_rgb: int) -> str:
 
 
 def opacity_to_ass_alpha(opacity: float) -> str:
-    """Convert opacity (0.05..1.0) to 2-digit ASS hex alpha (00=opaque, FF=transparent)."""
-    clamped = min(1.0, max(0.05, float(opacity)))
+    """Convert opacity (10..100 percent or legacy 0.05..1.0 fraction) to ASS hex alpha (00=opaque, FF=transparent)."""
+    raw = float(opacity)
+    normalized = raw / 100.0 if raw > 1.0 else raw
+    clamped = min(1.0, max(0.05, normalized))
     alpha = round((1.0 - clamped) * 255)
     alpha = min(255, max(0, alpha))
     return f"{alpha:02X}"
+
+
+def _resolve_area_ratio(options: DanmakuOptions) -> float:
+    if options.area_ratio is not None:
+        return min(1.0, max(0.1, float(options.area_ratio)))
+    raw = float(options.screen_area)
+    ratio = raw / 100.0 if raw > 1.0 else raw
+    return min(1.0, max(0.2, ratio))
+
+
+def _resolve_scroll_duration(options: DanmakuOptions) -> float:
+    if options.scroll_duration_sec is not None:
+        return min(30.0, max(2.0, float(options.scroll_duration_sec)))
+    return min(24.0, max(6.0, float(options.scroll_duration)))
+
+
+def _resolve_fixed_duration(options: DanmakuOptions) -> float:
+    return min(8.0, max(2.0, float(options.fixed_duration)))
 
 
 def format_ass_time(seconds: float) -> str:
@@ -74,20 +94,39 @@ def format_ass_time(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
-def estimate_text_width(text: str, font_size: int) -> float:
-    """Estimate rendered pixel width for collision-free scrolling track placement."""
+def estimate_text_width(
+    text: str,
+    font_size: int,
+    *,
+    bold: bool = True,
+    outline: float = 1.5,
+) -> float:
+    """Estimate rendered pixel width conservatively to prevent scrolling catch-up collisions."""
     width = 0.0
     for ch in text:
+        cat = unicodedata.category(ch)
+        if cat in ("Mn", "Me", "Cf") or ch in ("\ufe0e", "\ufe0f", "\u200d"):
+            continue
+        code = ord(ch)
         ea = unicodedata.east_asian_width(ch)
-        if ea in ("W", "F"):
-            width += font_size * 1.0
+        if code >= 0x1F000 or 0x2600 <= code <= 0x27BF or cat == "So":
+            width += font_size * 1.12
+        elif ea in ("W", "F"):
+            width += font_size * 1.08
         elif ea == "A":
-            width += font_size * 0.85
-        elif ch in " iIl1.,!|':;":
-            width += font_size * 0.35
+            width += font_size * 1.00
+        elif ch in " .,!|':;":
+            width += font_size * 0.38
+        elif ch in "WM@#%" or "A" <= ch <= "Z":
+            width += font_size * 0.72
         else:
-            width += font_size * 0.58
-    return width + font_size * 0.6
+            width += font_size * 0.64
+
+    if bold:
+        width *= 1.06
+    width += max(0.0, float(outline)) * 2.0
+    width *= 1.12
+    return width + font_size * 0.2
 
 
 def _style_field_dict(
@@ -97,16 +136,17 @@ def _style_field_dict(
     alpha_hex: str,
 ) -> dict[str, str]:
     font_size = max(12, int(round(options.font_size)))
-    outline = max(1.0, round(font_size / 22.0, 2))
+    outline = max(0.0, round(float(options.outline), 2))
+    shadow = max(0.0, round(float(options.shadow), 2))
     return {
         "name": name,
-        "fontname": options.font_name.replace(",", " ").strip() or "Microsoft YaHei",
+        "fontname": options.font_name.replace(",", " ").strip() or "Microsoft JhengHei",
         "fontsize": str(font_size),
         "primarycolour": f"&H{alpha_hex}FFFFFF",
         "secondarycolour": f"&H{alpha_hex}FFFFFF",
         "outlinecolour": f"&H{alpha_hex}000000",
         "backcolour": "&H80000000",
-        "bold": "-1",
+        "bold": "-1" if options.bold else "0",
         "italic": "0",
         "underline": "0",
         "strikeout": "0",
@@ -116,7 +156,7 @@ def _style_field_dict(
         "angle": "0",
         "borderstyle": "1",
         "outline": f"{outline:g}",
-        "shadow": "0",
+        "shadow": f"{shadow:g}",
         "alignment": str(alignment),
         "marginl": "0",
         "marginr": "0",
@@ -156,10 +196,17 @@ def _format_event_line(
     return "Dialogue: " + ",".join(row.get(col.strip().lower(), "") for col in format_cols)
 
 
-def _prepare_items(items: Iterable[DanmakuItem], options: DanmakuOptions) -> list[tuple[float, DanmakuItem, str]]:
-    """Apply time offset, drop negative timestamps, sort, and apply per-second density cap."""
-    prepared: list[tuple[float, int, DanmakuItem, str]] = []
+def _prepare_items(
+    items: Iterable[DanmakuItem],
+    options: DanmakuOptions,
+) -> list[tuple[float, int, DanmakuItem, str]]:
+    """Apply offset, mode routing, keyword blocking, spam dedup, 2s window thinning, and legacy density cap."""
+    top_mode = str(options.top_mode or "keep").strip().lower()
+    bottom_mode = str(options.bottom_mode or "hide").strip().lower()
+    blocked = [kw.strip().casefold() for kw in (options.blocked_keywords or ()) if kw and kw.strip()]
     offset = float(options.time_offset_sec)
+
+    prepared: list[tuple[float, int, int, DanmakuItem, str]] = []
     for seq, item in enumerate(items):
         if not math.isfinite(item.time_sec):
             continue
@@ -169,24 +216,97 @@ def _prepare_items(items: Iterable[DanmakuItem], options: DanmakuOptions) -> lis
         cleaned = escape_ass_text(item.text)
         if not cleaned:
             continue
-        prepared.append((adjusted, seq, item, cleaned))
+
+        if item.mode == 5:
+            if top_mode == "hide":
+                continue
+            eff_mode = 1 if top_mode == "scroll" else 5
+        elif item.mode == 4:
+            if bottom_mode == "hide":
+                continue
+            eff_mode = 1 if bottom_mode == "scroll" else 4
+        else:
+            eff_mode = 1
+
+        if blocked:
+            raw_cf = item.text.casefold()
+            cleaned_cf = cleaned.casefold()
+            if any(kw in raw_cf or kw in cleaned_cf for kw in blocked):
+                continue
+
+        prepared.append((adjusted, seq, eff_mode, item, cleaned))
 
     prepared.sort(key=lambda entry: (entry[0], entry[1]))
+    staged: list[tuple[float, int, DanmakuItem, str]] = [
+        (adjusted, eff_mode, item, cleaned) for adjusted, _, eff_mode, item, cleaned in prepared
+    ]
+
+    dedup_window = max(0.0, float(options.dedup_window_sec))
+    if dedup_window > 0.0:
+        deduped: list[tuple[float, int, DanmakuItem, str]] = []
+        last_kept_at: dict[str, float] = {}
+        for adjusted, eff_mode, item, cleaned in staged:
+            key = " ".join(cleaned.split()).casefold()
+            prev_t = last_kept_at.get(key)
+            if prev_t is not None and (adjusted - prev_t) <= dedup_window:
+                continue
+            last_kept_at[key] = adjusted
+            deduped.append((adjusted, eff_mode, item, cleaned))
+        staged = deduped
+
+    density = min(100, max(10, int(round(options.density_percent))))
+    if density < 100 and staged:
+        thinned: list[tuple[float, int, DanmakuItem, str]] = []
+        stride_sparse = max(1, round(100.0 / density))
+        cur_win: int | None = None
+        bucket: list[tuple[float, int, DanmakuItem, str]] = []
+
+        def _flush_window(win_id: int, entries: list[tuple[float, int, DanmakuItem, str]]) -> None:
+            n = len(entries)
+            if n == 0:
+                return
+            if n == 1:
+                if density >= 20 or (win_id % stride_sparse == 0):
+                    thinned.append(entries[0])
+                return
+            keep = int(math.floor(n * (density / 100.0) + 0.5))
+            if keep <= 0:
+                keep = 1 if (density >= 20 or win_id % stride_sparse == 0) else 0
+            if keep >= n:
+                thinned.extend(entries)
+                return
+            if keep > 0:
+                indices = [int((i + 0.5) * n / keep) for i in range(keep)]
+                for idx in indices:
+                    thinned.append(entries[min(n - 1, idx)])
+
+        for entry in staged:
+            win_id = int(math.floor(entry[0] / 2.0))
+            if cur_win is None:
+                cur_win = win_id
+            elif win_id != cur_win:
+                _flush_window(cur_win, bucket)
+                bucket = []
+                cur_win = win_id
+            bucket.append(entry)
+        if cur_win is not None:
+            _flush_window(cur_win, bucket)
+        staged = thinned
 
     max_density = max(0, int(options.max_density))
     if max_density > 0:
-        filtered: list[tuple[float, DanmakuItem, str]] = []
+        capped: list[tuple[float, int, DanmakuItem, str]] = []
         bucket_counts: dict[int, int] = {}
-        for adjusted, _, item, cleaned in prepared:
+        for adjusted, eff_mode, item, cleaned in staged:
             sec_bucket = int(math.floor(adjusted))
             count = bucket_counts.get(sec_bucket, 0)
             if count >= max_density:
                 continue
             bucket_counts[sec_bucket] = count + 1
-            filtered.append((adjusted, item, cleaned))
-        return filtered
+            capped.append((adjusted, eff_mode, item, cleaned))
+        staged = capped
 
-    return [(adjusted, item, cleaned) for adjusted, _, item, cleaned in prepared]
+    return staged
 
 
 def _render_danmaku_event_lines(
@@ -203,17 +323,23 @@ def _render_danmaku_event_lines(
     play_res_x = max(160, int(options.play_res_x))
     play_res_y = max(120, int(options.play_res_y))
     font_size = max(12, int(round(options.font_size)))
-    area_ratio = min(1.0, max(0.1, float(options.area_ratio)))
-    scroll_dur = min(30.0, max(2.0, float(options.scroll_duration_sec)))
+    area_ratio = _resolve_area_ratio(options)
+    scroll_dur = _resolve_scroll_duration(options)
+    fixed_dur = _resolve_fixed_duration(options)
     alpha_hex = opacity_to_ass_alpha(options.opacity)
+    overflow_mode = "overlap" if str(options.overflow_mode or "drop").strip().lower() == "overlap" else "drop"
+    allow_color = bool(options.allow_color)
+    bold = bool(options.bold)
+    outline = max(0.0, float(options.outline))
 
-    line_height = max(1, round(font_size * 1.25))
-    margin_top = max(4, round(font_size * 0.25))
+    line_scale = min(1.6, max(1.0, float(options.line_height_scale)))
+    line_height = max(1, math.ceil(font_size * line_scale))
+    margin_top = max(0, int(round(options.margin_top)))
     margin_bottom = max(12, round(font_size * 0.5))
     usable_height = max(line_height, int(play_res_y * area_ratio) - margin_top)
     num_tracks = max(1, usable_height // line_height)
     bottom_tracks = max(1, min(num_tracks, max(1, (play_res_y // 2 - margin_bottom) // line_height)))
-    gap_px = max(16.0, font_size * 0.8)
+    gap_px = max(10.0, float(options.horizontal_gap))
     cx = play_res_x // 2
 
     # Track state for scrolling comments: (t_start, width, velocity) of the most recent comment on track k
@@ -222,14 +348,19 @@ def _render_danmaku_event_lines(
     bottom_free_at: list[float] = [0.0] * bottom_tracks
 
     lines: list[str] = []
-    for start_t, item, cleaned in _prepare_items(items, options):
-        color_tag = f"\\c{rgb_to_ass_bgr(item.color_rgb)}" if (item.color_rgb & 0xFFFFFF) != 0xFFFFFF else ""
+    for start_t, eff_mode, item, cleaned in _prepare_items(items, options):
+        color_tag = (
+            f"\\c{rgb_to_ass_bgr(item.color_rgb)}"
+            if allow_color and (item.color_rgb & 0xFFFFFF) != 0xFFFFFF
+            else ""
+        )
         alpha_tag = f"\\alpha&H{alpha_hex}&"
 
-        if item.mode == 5:
-            # Top fixed
-            track = _pick_fixed_track(top_free_at, start_t)
-            end_t = start_t + FIXED_DURATION_SEC
+        if eff_mode == 5:
+            track = _pick_fixed_track(top_free_at, start_t, overflow_mode)
+            if track is None:
+                continue
+            end_t = start_t + fixed_dur
             top_free_at[track] = end_t
             y = margin_top + track * line_height
             tag = f"{{\\an8\\pos({cx},{y}){alpha_tag}{color_tag}}}"
@@ -243,10 +374,11 @@ def _render_danmaku_event_lines(
                     format_cols=format_cols,
                 )
             )
-        elif item.mode == 4:
-            # Bottom fixed
-            track = _pick_fixed_track(bottom_free_at, start_t)
-            end_t = start_t + FIXED_DURATION_SEC
+        elif eff_mode == 4:
+            track = _pick_fixed_track(bottom_free_at, start_t, overflow_mode)
+            if track is None:
+                continue
+            end_t = start_t + fixed_dur
             bottom_free_at[track] = end_t
             y = max(line_height, play_res_y - margin_bottom - track * line_height)
             tag = f"{{\\an2\\pos({cx},{y}){alpha_tag}{color_tag}}}"
@@ -261,10 +393,19 @@ def _render_danmaku_event_lines(
                 )
             )
         else:
-            # Right-to-left scrolling (modes 1, 2, 3)
-            width = estimate_text_width(cleaned, font_size)
+            width = estimate_text_width(cleaned, font_size, bold=bold, outline=outline)
             velocity = (play_res_x + width) / scroll_dur
-            track = _pick_scroll_track(scroll_state, start_t, velocity, play_res_x, scroll_dur, gap_px)
+            track = _pick_scroll_track(
+                scroll_state,
+                start_t,
+                velocity,
+                play_res_x,
+                scroll_dur,
+                gap_px,
+                overflow_mode,
+            )
+            if track is None:
+                continue
             scroll_state[track] = (start_t, width, velocity)
             y = margin_top + track * line_height
             x1 = play_res_x
@@ -285,11 +426,12 @@ def _render_danmaku_event_lines(
     return lines
 
 
-def _pick_fixed_track(free_at: list[float], start_t: float) -> int:
+def _pick_fixed_track(free_at: list[float], start_t: float, overflow_mode: str = "drop") -> int | None:
     for idx, free_time in enumerate(free_at):
         if start_t >= free_time:
             return idx
-    # All tracks occupied: pick the one freeing soonest so layout stays within bounds.
+    if overflow_mode == "drop":
+        return None
     return min(range(len(free_at)), key=lambda i: free_at[i])
 
 
@@ -300,10 +442,11 @@ def _pick_scroll_track(
     play_res_x: int,
     scroll_dur: float,
     gap_px: float,
-) -> int:
+    overflow_mode: str = "drop",
+) -> int | None:
     best_track = 0
     best_deficit = float("inf")
-    effective_span = max(1.0, play_res_x - gap_px)
+    effective_span = max(0.0, play_res_x - gap_px)
 
     for idx, state in enumerate(scroll_state):
         if state is None:
@@ -321,7 +464,7 @@ def _pick_scroll_track(
             best_deficit = deficit
             best_track = idx
 
-    return best_track
+    return None if overflow_mode == "drop" else best_track
 
 
 def generate_ass(items: Iterable[DanmakuItem], options: DanmakuOptions | None = None) -> tuple[str, int]:
@@ -519,11 +662,16 @@ def merge_ass_with_danmaku(
     target_res_x = play_res_x or 1920
     target_res_y = play_res_y or 1080
     scale_y = target_res_y / 1080.0
+    scale_x = target_res_x / 1920.0
     scaled_options = replace(
         options,
         play_res_x=target_res_x,
         play_res_y=target_res_y,
         font_size=max(12, round(options.font_size * scale_y)),
+        outline=round(max(0.0, float(options.outline)) * scale_y, 2),
+        shadow=round(max(0.0, float(options.shadow)) * scale_y, 2),
+        margin_top=max(0, round(options.margin_top * scale_y)),
+        horizontal_gap=max(10, round(options.horizontal_gap * scale_x)),
     )
 
     scroll_style = _unique_style_name("DmScroll", existing_style_names)

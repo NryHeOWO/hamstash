@@ -5,6 +5,10 @@
 ## [待发布]
 
 ### 新增
+- **彈幕防重疊排版引擎升級與共用細緻樣式面板**（`server/custom/config.py`、`routers/custom_settings.py`、`services/danmaku_types.py`、`services/danmaku_ass.py`、`routers/danmaku.py`、`client/src/custom/danmakuStyle.ts`、`components/DanmakuStylePanel.tsx`）：
+  - 擴充 19 項彈幕樣式與過濾設定（`font_name`、`bold`、`font_size`、`outline`、`shadow`、`opacity`、`scroll_duration`、`fixed_duration`、`screen_area`、`line_height_scale`、`horizontal_gap`、`margin_top`、`density_percent`、`overflow_mode`、`top_mode`、`bottom_mode`、`allow_color`、`dedup_window_sec`、`blocked_keywords`），並完整向下相容舊版 `custom_settings.json` 與 `max_density_per_sec`。
+  - 強化 `estimate_text_width`（以 `unicodedata.east_asian_width` 區分漢字／假名／全形／Emoji／半形，含粗體、描邊與 1.12 安全係數）、滾動進場間距＋防追尾、固定頂底獨立軌道與 `overflow_mode="drop"` 零重疊丟棄、2 秒視窗確定性抽稀、刷屏去重與關鍵字屏蔽。
+  - 新增共用元件 `DanmakuStylePanel`（即時預覽橫幅、3 組一鍵預設「清爽追番／標準模式／極簡低干擾」、常用字體快選、滑桿與關鍵字標籤管理、儲存為全域預設），於 `DanmakuDialog`、`BatchDanmakuDialog` 與 `CustomSettingsSection` 三處複用。
 - **基礎架構與獨立自訂設定**：
   - 初始化 Fork 開發規範（`AGENTS.md`）與獨立變更日誌（`CHANGELOG.fork.md`）。
   - 新增獨立自訂設定模組 `server/custom/config.py`（使用 `custom_settings.json` 原子讀寫，避免被 `settings.ini` 的 `write_ini` 覆寫），支援 `CUSTOM_SETTINGS_PATH` 環境變數覆寫。

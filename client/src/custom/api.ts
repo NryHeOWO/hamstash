@@ -1,4 +1,7 @@
 import { API_BASE } from "../api";
+import type { DanmakuStyleConfig } from "./danmakuStyle";
+
+export type { DanmakuStyleConfig };
 
 export interface CustomSettings {
   has_tmdb_api_key: boolean;
@@ -12,6 +15,7 @@ export interface CustomSettings {
   danmaku_area: number;
   danmaku_speed_sec: number;
   danmaku_max_density: number;
+  danmaku_style?: DanmakuStyleConfig;
 }
 
 export interface CustomSettingsPatch {
@@ -26,6 +30,7 @@ export interface CustomSettingsPatch {
   danmaku_area?: number;
   danmaku_speed_sec?: number;
   danmaku_max_density?: number;
+  danmaku_style?: Partial<DanmakuStyleConfig>;
 }
 
 export async function customFetch<T>(path: string, init?: RequestInit): Promise<T> {

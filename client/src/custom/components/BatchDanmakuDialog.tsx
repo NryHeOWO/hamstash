@@ -14,7 +14,13 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { customFetch, getCustomSettings } from "../api";
+import { customFetch, getCustomSettings, updateCustomSettings } from "../api";
+import {
+  DEFAULT_DANMAKU_STYLE,
+  normalizeDanmakuStyle,
+  type DanmakuStyleConfig,
+} from "../danmakuStyle";
+import { DanmakuStylePanel } from "./DanmakuStylePanel";
 import { episodeLabel } from "../../pages/library/sort";
 import type { Episode } from "../../pages/library/types";
 import { btnGhost, btnPrimary, control, seg, segOff, segOn } from "../../pages/library/ui";
@@ -105,12 +111,10 @@ export function BatchDanmakuDialog({
 
   const [mode, setMode] = useState<OutputMode>("standalone");
   const [showStyleControls, setShowStyleControls] = useState(false);
-  const [fontName, setFontName] = useState("Microsoft YaHei");
-  const [fontSize, setFontSize] = useState(36);
-  const [opacity, setOpacity] = useState(0.8);
-  const [areaRatio, setAreaRatio] = useState(0.75);
-  const [scrollDurationSec, setScrollDurationSec] = useState(10);
-  const [maxDensity, setMaxDensity] = useState(0);
+  const [styleConfig, setStyleConfig] = useState<DanmakuStyleConfig>(() => ({
+    ...DEFAULT_DANMAKU_STYLE,
+    blocked_keywords: [],
+  }));
   const [timeOffsetSec, setTimeOffsetSec] = useState(0);
 
   const [running, setRunning] = useState(false);
@@ -194,12 +198,7 @@ export function BatchDanmakuDialog({
     void getCustomSettings()
       .then((cfg) => {
         if (!active) return;
-        setFontName(cfg.danmaku_font);
-        setFontSize(cfg.danmaku_font_size);
-        setOpacity(cfg.danmaku_opacity);
-        setAreaRatio(cfg.danmaku_area);
-        setScrollDurationSec(cfg.danmaku_speed_sec);
-        setMaxDensity(cfg.danmaku_max_density);
+        setStyleConfig(normalizeDanmakuStyle(cfg.danmaku_style, cfg));
       })
       .catch(() => {
         // Keep built-in defaults.
@@ -425,17 +424,13 @@ export function BatchDanmakuDialog({
       }));
 
       try {
+        const normalizedStyle = normalizeDanmakuStyle(styleConfig);
         const payload: Record<string, unknown> = {
           rel_path: ep.rel_path,
           source,
           episode_id: remoteId,
           mode,
-          font_name: fontName.trim() || "Microsoft YaHei",
-          font_size: fontSize,
-          opacity,
-          area_ratio: areaRatio,
-          scroll_duration_sec: scrollDurationSec,
-          max_density: maxDensity,
+          danmaku_style: normalizedStyle,
           time_offset_sec: timeOffsetSec,
         };
         if ((mode === "merged" || mode === "both") && status?.best_merge_sub) {
@@ -953,85 +948,19 @@ export function BatchDanmakuDialog({
             </div>
 
             {showStyleControls && (
-              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border pt-3 text-xs sm:grid-cols-3">
-                <label className="flex flex-col gap-1 text-muted">
-                  字體名稱
-                  <input
-                    value={fontName}
-                    disabled={running}
-                    onChange={(e) => setFontName(e.target.value)}
-                    className={control}
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-muted">
-                  字號（{fontSize}px）
-                  <input
-                    type="number"
-                    min={12}
-                    max={120}
-                    value={fontSize}
-                    disabled={running}
-                    onChange={(e) =>
-                      setFontSize(Math.min(120, Math.max(12, Number(e.target.value) || 36)))
-                    }
-                    className={control}
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-muted">
-                  滾動時間（{scrollDurationSec}s）
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={2}
-                    max={30}
-                    value={scrollDurationSec}
-                    disabled={running}
-                    onChange={(e) =>
-                      setScrollDurationSec(Math.min(30, Math.max(2, Number(e.target.value) || 10)))
-                    }
-                    className={control}
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-muted">
-                  不透明度（{Math.round(opacity * 100)}%）
-                  <input
-                    type="range"
-                    min={0.1}
-                    max={1}
-                    step={0.05}
-                    value={opacity}
-                    disabled={running}
-                    onChange={(e) => setOpacity(Number(e.target.value))}
-                    className="accent-vermillion"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-muted">
-                  覆蓋比例（{Math.round(areaRatio * 100)}%）
-                  <input
-                    type="range"
-                    min={0.25}
-                    max={1}
-                    step={0.05}
-                    value={areaRatio}
-                    disabled={running}
-                    onChange={(e) => setAreaRatio(Number(e.target.value))}
-                    className="accent-vermillion"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-muted">
-                  密度上限（0 = 不限）
-                  <input
-                    type="number"
-                    min={0}
-                    max={200}
-                    value={maxDensity}
-                    disabled={running}
-                    onChange={(e) =>
-                      setMaxDensity(Math.min(200, Math.max(0, Number(e.target.value) || 0)))
-                    }
-                    className={control}
-                  />
-                </label>
+              <div className="mt-3 border-t border-border pt-3">
+                <DanmakuStylePanel
+                  value={styleConfig}
+                  onChange={setStyleConfig}
+                  disabled={running}
+                  compact
+                  onSaveGlobalDefaults={async (next) => {
+                    const saved = await updateCustomSettings({
+                      danmaku_style: normalizeDanmakuStyle(next),
+                    });
+                    setStyleConfig(normalizeDanmakuStyle(saved.danmaku_style, saved));
+                  }}
+                />
               </div>
             )}
           </div>

@@ -534,7 +534,13 @@ class DanmakuAssAndMergeTests(unittest.TestCase):
             DanmakuItem(5.0, 4, 25, 0x00FFFF, "底部1"),
             DanmakuItem(5.0, 4, 25, 0x00FFFF, "底部2"),
         ]
-        opts = DanmakuOptions(font_size=36, opacity=0.5, area_ratio=0.75, scroll_duration_sec=10.0)
+        opts = DanmakuOptions(
+            font_size=36,
+            opacity=50,
+            area_ratio=0.75,
+            scroll_duration_sec=10.0,
+            bottom_mode="keep",
+        )
         ass_text, count = danmaku_ass.generate_ass(items, opts)
         self.assertEqual(count, len(items))
         self.assertIn("PlayResX: 1920", ass_text)
@@ -656,7 +662,7 @@ class DanmakuAssAndMergeTests(unittest.TestCase):
 
         # Existing DmScroll style is preserved; danmaku style got unique DmScroll_1 with 720p scaled font size 24
         self.assertIn("Style: DmScroll,ExistingUserStyle,", merged_text)
-        self.assertIn("Style: DmScroll_1,Microsoft YaHei,24,", merged_text)
+        self.assertIn("Style: DmScroll_1,Microsoft JhengHei,24,", merged_text)
 
         # Original dialogues elevated to Layer >= 10; existing Layer 15 preserved
         self.assertIn("Dialogue: 10,0:00:01.00,0:00:04.00,Default,,0,0,0,,原字幕第一句，含逗號", merged_text)
@@ -699,6 +705,178 @@ class DanmakuAssAndMergeTests(unittest.TestCase):
         merged_text = merged_path.read_text(encoding="utf-8-sig")
         self.assertIn("PlayResX: 1920", merged_text)
         self.assertIn("Dialogue: 10,0:00:02.00,0:00:05.00,Default,,0,0,0,,UTF-16 測試對白", merged_text)
+
+    def test_width_estimation_and_multilingual_catchup_prevention(self) -> None:
+        w_ascii = danmaku_ass.estimate_text_width("abc123", 34, bold=False, outline=0.0)
+        w_kana = danmaku_ass.estimate_text_width("あいうえお！", 34, bold=False, outline=0.0)
+        w_emoji = danmaku_ass.estimate_text_width("🎉🔥😂", 34, bold=False, outline=0.0)
+        w_bold = danmaku_ass.estimate_text_width("テスト漢字", 34, bold=True, outline=0.0)
+        w_normal = danmaku_ass.estimate_text_width("テスト漢字", 34, bold=False, outline=0.0)
+        w_outline = danmaku_ass.estimate_text_width("テスト漢字", 34, bold=True, outline=3.0)
+
+        self.assertGreater(w_kana, w_ascii)
+        self.assertGreater(w_emoji, 34 * 3)
+        self.assertGreater(w_bold, w_normal)
+        self.assertGreater(w_outline, w_bold)
+
+        # Short slow comment followed by long fast CJK + Kana + Emoji comment must not catch up on same track
+        short_text = "草"
+        long_text = "これは非常に長い日本語と漢字とEmojiの弾幕テストです🎉🔥✨"
+        opts = DanmakuOptions(
+            font_name="Microsoft JhengHei",
+            bold=True,
+            font_size=34,
+            outline=1.5,
+            shadow=0.0,
+            opacity=80,
+            scroll_duration=14.0,
+            screen_area=45,
+            line_height_scale=1.25,
+            horizontal_gap=60,
+            margin_top=12,
+            overflow_mode="drop",
+        )
+        ass_text, count = danmaku_ass.generate_ass(
+            [
+                DanmakuItem(10.0, 1, 25, 0xFFFFFF, short_text),
+                DanmakuItem(11.5, 1, 25, 0xFFAA00, long_text),
+            ],
+            opts,
+        )
+        self.assertEqual(count, 2)
+        dialogues = [l for l in ass_text.splitlines() if l.startswith("Dialogue:")]
+        y_short = int(re.search(r"\\move\(\d+,(\d+),", next(l for l in dialogues if short_text in l)).group(1))
+        y_long = int(re.search(r"\\move\(\d+,(\d+),", next(l for l in dialogues if long_text in l)).group(1))
+        self.assertNotEqual(y_short, y_long)
+        self.assertEqual(y_short, 12)  # starts at margin_top
+        expected_line_height = 43  # ceil(34 * 1.25) = 43
+        self.assertEqual(y_long, 12 + expected_line_height)
+
+    def test_burst_overflow_drop_zero_overlap_and_density_thinning(self) -> None:
+        opts_drop = DanmakuOptions(
+            font_size=34,
+            screen_area=45,
+            line_height_scale=1.25,
+            margin_top=12,
+            overflow_mode="drop",
+            density_percent=100,
+            dedup_window_sec=0.0,
+        )
+        burst = [DanmakuItem(5.0, 1, 25, 0xFFFFFF, f"彈幕 #{i}") for i in range(60)]
+        # usable_height = int(1080 * 0.45) - 12 = 474; line_height = ceil(34 * 1.25) = 43 -> 11 tracks
+        expected_tracks = (int(1080 * 0.45) - 12) // 43
+        ass_drop, count_drop = danmaku_ass.generate_ass(burst, opts_drop)
+        self.assertEqual(count_drop, expected_tracks)
+        ys = [
+            int(re.search(r"\\move\(\d+,(\d+),", l).group(1))
+            for l in ass_drop.splitlines()
+            if l.startswith("Dialogue:")
+        ]
+        self.assertEqual(len(set(ys)), expected_tracks)
+
+        opts_overlap = DanmakuOptions(
+            font_size=34,
+            screen_area=45,
+            line_height_scale=1.25,
+            margin_top=12,
+            overflow_mode="overlap",
+            density_percent=100,
+            dedup_window_sec=0.0,
+        )
+        _, count_overlap = danmaku_ass.generate_ass(burst, opts_overlap)
+        self.assertEqual(count_overlap, 60)
+
+        # Top fixed burst also honors overflow_mode="drop"
+        top_burst = [DanmakuItem(8.0, 5, 25, 0xFFFFFF, f"頂部 #{i}") for i in range(30)]
+        ass_top, count_top = danmaku_ass.generate_ass(top_burst, opts_drop)
+        self.assertEqual(count_top, expected_tracks)
+        top_ys = [
+            int(re.search(r"\\an8\\pos\(\d+,(\d+)\)", l).group(1))
+            for l in ass_top.splitlines()
+            if l.startswith("Dialogue:")
+        ]
+        self.assertEqual(len(set(top_ys)), expected_tracks)
+
+        # density_percent=50 deterministic thinning across a 2-second window + sparse single-item preservation
+        dense_items = [DanmakuItem(10.0 + i * 0.04, 1, 25, 0xFFFFFF, f"密度 {i}") for i in range(40)]
+        dense_items.append(DanmakuItem(50.5, 1, 25, 0xFFFFFF, "稀疏單條"))
+        opts_half = DanmakuOptions(
+            font_size=20,
+            screen_area=100,
+            density_percent=50,
+            dedup_window_sec=0.0,
+            overflow_mode="overlap",
+        )
+        ass_1, count_1 = danmaku_ass.generate_ass(dense_items, opts_half)
+        ass_2, count_2 = danmaku_ass.generate_ass(dense_items, opts_half)
+        self.assertEqual(ass_1, ass_2)
+        self.assertEqual(count_1, count_2)
+        self.assertEqual(count_1, 21)  # 20 of 40 + 1 preserved sparse comment
+        self.assertIn("稀疏單條", ass_1)
+
+        # Sparse single-item preserved at density_percent=20 as well
+        opts_20 = DanmakuOptions(density_percent=20, dedup_window_sec=0.0, overflow_mode="overlap")
+        ass_20, count_20 = danmaku_ass.generate_ass([DanmakuItem(30.5, 1, 25, 0xFFFFFF, "僅有一條")], opts_20)
+        self.assertEqual(count_20, 1)
+        self.assertIn("僅有一條", ass_20)
+
+    def test_modes_allow_color_dedup_and_blocked_keywords(self) -> None:
+        base_items = [
+            DanmakuItem(1.0, 4, 25, 0x00FF00, "底部彈幕A"),
+            DanmakuItem(1.0, 5, 25, 0xFF0000, "頂部彈幕B"),
+            DanmakuItem(2.0, 1, 25, 0x3366FF, "正常滾動C"),
+            DanmakuItem(2.5, 1, 25, 0xFFFFFF, "刷屏!!!"),
+            DanmakuItem(4.0, 1, 25, 0xFFFFFF, "刷屏!!!"),  # within 3.0s -> deduped
+            DanmakuItem(6.0, 1, 25, 0xFFFFFF, "刷屏!!!"),  # > 3.0s after 2.5s -> kept
+            DanmakuItem(7.0, 1, 25, 0xFFFFFF, "這句包含劇透內容"),
+            DanmakuItem(7.5, 1, 25, 0xFFFFFF, "buy cheap spam now"),
+        ]
+        # Default bottom_mode="hide", top_mode="keep", allow_color=False, dedup=3.0, blocked=["劇透", "SPAM"]
+        ass_hide, count_hide = danmaku_ass.generate_ass(
+            base_items,
+            DanmakuOptions(
+                top_mode="keep",
+                bottom_mode="hide",
+                fixed_duration=5.0,
+                allow_color=False,
+                dedup_window_sec=3.0,
+                blocked_keywords=["劇透", "SPAM"],
+            ),
+        )
+        self.assertEqual(count_hide, 4)  # top B, scroll C, first 刷屏, 6.0s 刷屏
+        self.assertNotIn("底部彈幕A", ass_hide)
+        self.assertNotIn("劇透", ass_hide)
+        self.assertNotIn("spam", ass_hide)
+        self.assertNotIn("\\c&H", ass_hide)  # allow_color=False -> unified white
+        self.assertEqual(ass_hide.count("刷屏!!!"), 2)
+        top_line = next(l for l in ass_hide.splitlines() if "頂部彈幕B" in l)
+        self.assertIn("\\an8\\pos(", top_line)
+        self.assertIn("0:00:06.00", top_line)  # 1.0 + fixed_duration 5.0
+
+        # bottom_mode="scroll" & top_mode="scroll" convert fixed comments into scrolling \move()
+        ass_scroll, count_scroll = danmaku_ass.generate_ass(
+            [DanmakuItem(1.0, 4, 25, 0x00FF00, "底轉滾"), DanmakuItem(1.2, 5, 25, 0xFF0000, "頂轉滾")],
+            DanmakuOptions(top_mode="scroll", bottom_mode="scroll", allow_color=True),
+        )
+        self.assertEqual(count_scroll, 2)
+        self.assertEqual(ass_scroll.count("\\an7\\move("), 2)
+        self.assertIn("\\c&H00FF00&", ass_scroll)
+        self.assertIn("\\c&H0000FF&", ass_scroll)
+
+        # top_mode="hide" & bottom_mode="keep" & dedup_window_sec=0
+        ass_bot, count_bot = danmaku_ass.generate_ass(
+            [
+                DanmakuItem(1.0, 4, 25, 0xFFFFFF, "保留底"),
+                DanmakuItem(1.0, 5, 25, 0xFFFFFF, "隱藏頂"),
+                DanmakuItem(2.0, 1, 25, 0xFFFFFF, "重複"),
+                DanmakuItem(2.2, 1, 25, 0xFFFFFF, "重複"),
+            ],
+            DanmakuOptions(top_mode="hide", bottom_mode="keep", dedup_window_sec=0.0),
+        )
+        self.assertEqual(count_bot, 3)
+        self.assertNotIn("隱藏頂", ass_bot)
+        self.assertIn("\\an2\\pos(", ass_bot)
+        self.assertEqual(ass_bot.count("重複"), 2)
 
 
 class DanmakuRouterSecurityTests(unittest.TestCase):
@@ -989,6 +1167,46 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
         self.assertEqual(fb_res["files"][0]["kind"], "standalone")
         self.assertIn("本機未安裝 ffmpeg/ffprobe", fb_res["warning"])
         self.assertTrue((self.season_dir / "Frieren - S01E05.danmaku.ass").is_file())
+
+    def test_legacy_custom_settings_max_density_per_sec_compatibility(self) -> None:
+        from custom.config import load_custom_settings
+        from custom.routers.custom_settings import get_settings
+
+        # Legacy flat JSON containing only max_density_per_sec
+        self.cfg_path.write_text('{"max_density_per_sec": 15}', encoding="utf-8")
+        loaded = load_custom_settings()
+        self.assertEqual(loaded["danmaku_style"]["density_percent"], 100)
+        self.assertEqual(loaded["danmaku_style"]["overflow_mode"], "drop")
+        self.assertEqual(loaded["danmaku_style"]["bottom_mode"], "hide")
+
+        pub = get_settings()
+        self.assertEqual(pub["danmaku_style"]["font_name"], "Microsoft JhengHei")
+        self.assertEqual(pub["danmaku_style"]["font_size"], 34)
+
+        # Nested legacy max_density_per_sec + legacy fraction opacity
+        self.cfg_path.write_text(
+            '{"danmaku_opacity": 0.7, "danmaku_area": 0.4, "danmaku_style": {"max_density_per_sec": 10}}',
+            encoding="utf-8",
+        )
+        pub2 = get_settings()
+        self.assertEqual(pub2["danmaku_style"]["opacity"], 70)
+        self.assertEqual(pub2["danmaku_style"]["screen_area"], 40)
+        self.assertEqual(pub2["danmaku_style"]["density_percent"], 100)
+
+        mock_items = [DanmakuItem(5.0, 1, 25, 0xFFFFFF, "相容測試")]
+        with mock.patch("custom.services.danmaku_bilibili.fetch_bilibili_danmaku", new=mock.AsyncMock(return_value=mock_items)):
+            res = asyncio.run(
+                download_danmaku(
+                    DanmakuDownloadRequest(
+                        rel_path=self.rel_path,
+                        source="bilibili",
+                        episode_id="777",
+                        mode="standalone",
+                    ),
+                    db=self.db,
+                )
+            )
+        self.assertEqual(res["rendered_count"], 1)
 
 
 class TaiwanTitleAndMkvSubTests(unittest.TestCase):

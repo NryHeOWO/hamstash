@@ -1,19 +1,20 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, KeyRound, Loader2, MessageSquareText, RotateCcw, Save, Trash2 } from "lucide-react";
+import { CheckCircle2, KeyRound, Loader2, MessageSquareText, Save, Trash2 } from "lucide-react";
 import {
   getCustomSettings,
   updateCustomSettings,
   type CustomSettings,
   type CustomSettingsPatch,
 } from "../api";
+import {
+  DEFAULT_DANMAKU_STYLE,
+  normalizeDanmakuStyle,
+  type DanmakuStyleConfig,
+} from "../danmakuStyle";
+import { DanmakuStylePanel } from "./DanmakuStylePanel";
 
 const DEFAULT_FORK_CHANGELOG_URL =
   "https://raw.githubusercontent.com/NryHeOWO/hamstash/feat/custom/CHANGELOG.fork.md";
-
-function clampNumber(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, value));
-}
 
 export function CustomSettingsSection() {
   const [loaded, setLoaded] = useState<CustomSettings | null>(null);
@@ -26,22 +27,15 @@ export function CustomSettingsSection() {
   const [tmdbApiKeyInput, setTmdbApiKeyInput] = useState("");
   const [changelogUrl, setChangelogUrl] = useState("");
   const [bilibiliCookieInput, setBilibiliCookieInput] = useState("");
-  const [danmakuFont, setDanmakuFont] = useState("Microsoft YaHei");
-  const [danmakuFontSize, setDanmakuFontSize] = useState(36);
-  const [danmakuOpacity, setDanmakuOpacity] = useState(0.8);
-  const [danmakuArea, setDanmakuArea] = useState(0.75);
-  const [danmakuSpeedSec, setDanmakuSpeedSec] = useState(10);
-  const [danmakuMaxDensity, setDanmakuMaxDensity] = useState(0);
+  const [danmakuStyle, setDanmakuStyle] = useState<DanmakuStyleConfig>(() => ({
+    ...DEFAULT_DANMAKU_STYLE,
+    blocked_keywords: [],
+  }));
 
   const applyServerState = (cfg: CustomSettings) => {
     setLoaded(cfg);
     setChangelogUrl(cfg.changelog_url);
-    setDanmakuFont(cfg.danmaku_font);
-    setDanmakuFontSize(cfg.danmaku_font_size);
-    setDanmakuOpacity(cfg.danmaku_opacity);
-    setDanmakuArea(cfg.danmaku_area);
-    setDanmakuSpeedSec(cfg.danmaku_speed_sec);
-    setDanmakuMaxDensity(cfg.danmaku_max_density);
+    setDanmakuStyle(normalizeDanmakuStyle(cfg.danmaku_style, cfg));
   };
 
   useEffect(() => {
@@ -70,14 +64,10 @@ export function CustomSettingsSection() {
     setError(null);
     setMessage(null);
     try {
+      const normalizedStyle = normalizeDanmakuStyle(danmakuStyle);
       const patch: CustomSettingsPatch = {
         changelog_url: changelogUrl.trim(),
-        danmaku_font: danmakuFont.trim() || "Microsoft YaHei",
-        danmaku_font_size: Math.round(clampNumber(danmakuFontSize, 12, 120, 36)),
-        danmaku_opacity: Number(clampNumber(danmakuOpacity, 0.05, 1.0, 0.8).toFixed(2)),
-        danmaku_area: Number(clampNumber(danmakuArea, 0.1, 1.0, 0.75).toFixed(2)),
-        danmaku_speed_sec: Number(clampNumber(danmakuSpeedSec, 2.0, 30.0, 10.0).toFixed(1)),
-        danmaku_max_density: Math.round(clampNumber(danmakuMaxDensity, 0, 200, 0)),
+        danmaku_style: normalizedStyle,
       };
       if (tmdbApiKeyInput.trim()) {
         patch.tmdb_api_key = tmdbApiKeyInput.trim();
@@ -120,16 +110,6 @@ export function CustomSettingsSection() {
     } finally {
       setClearingField(null);
     }
-  };
-
-  const handleResetDanmakuDefaults = () => {
-    setDanmakuFont("Microsoft YaHei");
-    setDanmakuFontSize(36);
-    setDanmakuOpacity(0.8);
-    setDanmakuArea(0.75);
-    setDanmakuSpeedSec(10);
-    setDanmakuMaxDensity(0);
-    setMessage("已重設為彈幕預設值，請點擊「儲存自訂設定」套用");
   };
 
   const busy = loading || saving || clearingField !== null;
@@ -294,116 +274,23 @@ export function CustomSettingsSection() {
 
       {/* Danmaku defaults */}
       <div className="rounded-md border border-border bg-surface p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2 text-sm">
               <MessageSquareText size={14} className="text-vermillion" />
               <span>彈幕 ASS 預設樣式</span>
             </div>
             <p className="mt-1 font-mono text-[11px] text-muted">
-              在影視庫開啟「抓取彈幕」視窗時自動帶入的預設樣式參數。
+              在影視庫開啟「抓取彈幕」或「批量彈幕」時自動帶入的預設排版與過濾參數（調整後請點上方「儲存自訂設定」）。
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleResetDanmakuDefaults}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 font-mono text-[11px] text-muted transition-colors hover:border-vermillion hover:text-vermillion disabled:opacity-40"
-          >
-            <RotateCcw size={12} />
-            恢復預設值
-          </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>預設字體</span>
-            <input
-              type="text"
-              value={danmakuFont}
-              disabled={busy}
-              onChange={(e) => setDanmakuFont(e.target.value)}
-              placeholder="Microsoft YaHei"
-              className="rounded border border-border bg-ink px-2.5 py-1.5 text-xs text-paper outline-none focus:border-vermillion"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>預設字號（12~120px）</span>
-            <input
-              type="number"
-              min={12}
-              max={120}
-              step={1}
-              value={danmakuFontSize}
-              disabled={busy}
-              onChange={(e) =>
-                setDanmakuFontSize(clampNumber(Number(e.target.value), 12, 120, 36))
-              }
-              className="rounded border border-border bg-ink px-2.5 py-1.5 text-xs text-paper outline-none focus:border-vermillion"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>滾動時間（2~30 秒）</span>
-            <input
-              type="number"
-              min={2}
-              max={30}
-              step={0.5}
-              value={danmakuSpeedSec}
-              disabled={busy}
-              onChange={(e) =>
-                setDanmakuSpeedSec(clampNumber(Number(e.target.value), 2, 30, 10))
-              }
-              className="rounded border border-border bg-ink px-2.5 py-1.5 text-xs text-paper outline-none focus:border-vermillion"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>不透明度（{Math.round(danmakuOpacity * 100)}%）</span>
-            <input
-              type="range"
-              min={0.05}
-              max={1.0}
-              step={0.05}
-              value={danmakuOpacity}
-              disabled={busy}
-              onChange={(e) => setDanmakuOpacity(Number(e.target.value))}
-              className="mt-1.5 accent-vermillion"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>畫面顯示區域（{Math.round(danmakuArea * 100)}%）</span>
-            <input
-              type="range"
-              min={0.1}
-              max={1.0}
-              step={0.05}
-              value={danmakuArea}
-              disabled={busy}
-              onChange={(e) => setDanmakuArea(Number(e.target.value))}
-              className="mt-1.5 accent-vermillion"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 font-mono text-xs text-muted">
-            <span>每秒最大密度（0 = 不限，上限 200）</span>
-            <input
-              type="number"
-              min={0}
-              max={200}
-              step={1}
-              value={danmakuMaxDensity}
-              disabled={busy}
-              onChange={(e) =>
-                setDanmakuMaxDensity(clampNumber(Number(e.target.value), 0, 200, 0))
-              }
-              className="rounded border border-border bg-ink px-2.5 py-1.5 text-xs text-paper outline-none focus:border-vermillion"
-            />
-          </label>
-        </div>
+        <DanmakuStylePanel
+          value={danmakuStyle}
+          onChange={setDanmakuStyle}
+          disabled={busy}
+        />
       </div>
     </div>
   );

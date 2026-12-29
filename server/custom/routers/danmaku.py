@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from custom.config import load_custom_settings
+from custom.config import load_custom_settings, normalize_danmaku_style
+from custom.routers.custom_settings import DanmakuStylePatch
 from custom.services import (
     danmaku_ass,
     danmaku_bahamut,
@@ -47,11 +48,30 @@ class DanmakuDownloadRequest(BaseModel):
     mode: Literal["standalone", "merged", "both"] = "standalone"
     merge_target_sub: str | None = Field(default=None, max_length=260)
     font_name: str | None = Field(default=None, min_length=1, max_length=120)
+    bold: bool | None = None
     font_size: int | None = Field(default=None, ge=12, le=120)
-    opacity: float | None = Field(default=None, ge=0.05, le=1.0)
+    outline: float | None = Field(default=None, ge=0.0, le=4.0)
+    shadow: float | None = Field(default=None, ge=0.0, le=3.0)
+    opacity: float | None = Field(default=None, ge=0.05, le=100.0)
+    scroll_duration: float | None = Field(default=None, ge=6.0, le=24.0)
+    fixed_duration: float | None = Field(default=None, ge=2.0, le=8.0)
+    screen_area: float | None = Field(default=None, ge=0.1, le=100.0)
+    line_height_scale: float | None = Field(default=None, ge=1.0, le=1.6)
+    horizontal_gap: int | None = Field(default=None, ge=20, le=140)
+    margin_top: int | None = Field(default=None, ge=0, le=100)
+    density_percent: int | None = Field(default=None, ge=10, le=100)
+    overflow_mode: Literal["drop", "overlap"] | None = None
+    top_mode: Literal["keep", "scroll", "hide"] | None = None
+    bottom_mode: Literal["hide", "scroll", "keep"] | None = None
+    allow_color: bool | None = None
+    dedup_window_sec: float | None = Field(default=None, ge=0.0, le=10.0)
+    blocked_keywords: list[str] | None = Field(default=None, max_length=200)
+    danmaku_style: DanmakuStylePatch | None = None
+    # Legacy optional overrides
     area_ratio: float | None = Field(default=None, ge=0.1, le=1.0)
     scroll_duration_sec: float | None = Field(default=None, ge=2.0, le=30.0)
     max_density: int | None = Field(default=None, ge=0, le=200)
+    max_density_per_sec: int | None = Field(default=None, ge=0, le=200)
     time_offset_sec: float = Field(default=0.0, ge=-3600.0, le=3600.0)
     bgm_id: int | None = None
     season: str | None = Field(default=None, max_length=200)
@@ -357,17 +377,64 @@ async def download_danmaku(
             auto_merge_source = _find_matching_external_ass(video)
 
     cfg = load_custom_settings()
+    style_raw: dict[str, Any] = normalize_danmaku_style(cfg)
+    if req.danmaku_style is not None:
+        style_patch = req.danmaku_style.model_dump(exclude_none=True)
+        style_raw = normalize_danmaku_style({"danmaku_style": {**style_raw, **style_patch}})
+
+    direct_overrides: dict[str, Any] = {}
+    for key in (
+        "font_name",
+        "bold",
+        "font_size",
+        "outline",
+        "shadow",
+        "opacity",
+        "scroll_duration",
+        "fixed_duration",
+        "screen_area",
+        "line_height_scale",
+        "horizontal_gap",
+        "margin_top",
+        "density_percent",
+        "overflow_mode",
+        "top_mode",
+        "bottom_mode",
+        "allow_color",
+        "dedup_window_sec",
+        "blocked_keywords",
+    ):
+        val = getattr(req, key)
+        if val is not None:
+            direct_overrides[key] = val
+    if req.area_ratio is not None and req.screen_area is None:
+        direct_overrides["screen_area"] = req.area_ratio
+    if req.scroll_duration_sec is not None and req.scroll_duration is None:
+        direct_overrides["scroll_duration"] = req.scroll_duration_sec
+    if direct_overrides:
+        style_raw = normalize_danmaku_style({"danmaku_style": {**style_raw, **direct_overrides}})
+
     options = DanmakuOptions(
-        font_name=(req.font_name or str(cfg.get("danmaku_font") or "Microsoft YaHei")).strip(),
-        font_size=req.font_size if req.font_size is not None else int(cfg.get("danmaku_font_size", 36)),
-        opacity=req.opacity if req.opacity is not None else float(cfg.get("danmaku_opacity", 0.8)),
-        area_ratio=req.area_ratio if req.area_ratio is not None else float(cfg.get("danmaku_area", 0.75)),
-        scroll_duration_sec=(
-            req.scroll_duration_sec
-            if req.scroll_duration_sec is not None
-            else float(cfg.get("danmaku_speed_sec", 10.0))
-        ),
-        max_density=req.max_density if req.max_density is not None else int(cfg.get("danmaku_max_density", 0)),
+        font_name=str(style_raw["font_name"]),
+        bold=bool(style_raw["bold"]),
+        font_size=int(style_raw["font_size"]),
+        outline=float(style_raw["outline"]),
+        shadow=float(style_raw["shadow"]),
+        opacity=float(style_raw["opacity"]),
+        scroll_duration=float(style_raw["scroll_duration"]),
+        fixed_duration=float(style_raw["fixed_duration"]),
+        screen_area=float(style_raw["screen_area"]),
+        line_height_scale=float(style_raw["line_height_scale"]),
+        horizontal_gap=int(style_raw["horizontal_gap"]),
+        margin_top=int(style_raw["margin_top"]),
+        density_percent=int(style_raw["density_percent"]),
+        overflow_mode=str(style_raw["overflow_mode"]),
+        top_mode=str(style_raw["top_mode"]),
+        bottom_mode=str(style_raw["bottom_mode"]),
+        allow_color=bool(style_raw["allow_color"]),
+        dedup_window_sec=float(style_raw["dedup_window_sec"]),
+        blocked_keywords=tuple(style_raw["blocked_keywords"]),
+        max_density=int(req.max_density or 0),
         time_offset_sec=req.time_offset_sec,
     )
 

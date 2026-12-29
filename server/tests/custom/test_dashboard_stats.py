@@ -466,6 +466,166 @@ class DashboardStatsTests(unittest.TestCase):
         # Files directly under folder root default to Season 01
         self.assertEqual(cw["show_root"]["next_season"], "Season 01")
         self.assertEqual(cw["show_root"]["next_episode_filename"], "02.mkv")
+        self.assertEqual(cw["show_root"]["next_episode_rel_path"], "show_root/02.mkv")
+
+    def test_continue_watching_multiseason_ascending_and_anchor(self) -> None:
+        base = datetime(2026, 6, 15, 20, 0, 0)
+
+        def _build_inventory(folder: str) -> str:
+            files: dict[str, bool] = {}
+            # Deliberately put Specials, Season 00, and Season 02 BEFORE Season 01 in descending episode order
+            files[f"{folder}/Specials/SP01.mkv"] = False
+            files[f"{folder}/Season 00/S00E01.mkv"] = True
+            for ep in range(13, 0, -1):
+                files[f"{folder}/Season 02/Clevatess - S02E{ep:02d}.mkv"] = True
+            for ep in range(12, 0, -1):
+                files[f"{folder}/Season 01/Clevatess - S01E{ep:02d}.mkv"] = True
+            return json.dumps({"version": 1, "files": files})
+
+        self.db.add_all(
+            [
+                models.LocalMedia(
+                    folder_name="clevatess_a",
+                    bgm_id=601,
+                    episode_file_count=26,
+                    watched_episode_count=1,
+                    episode_file_inventory=_build_inventory("clevatess_a"),
+                ),
+                models.LocalMedia(
+                    folder_name="clevatess_b",
+                    bgm_id=602,
+                    episode_file_count=26,
+                    watched_episode_count=12,
+                    episode_file_inventory=_build_inventory("clevatess_b"),
+                ),
+                models.LocalMedia(
+                    folder_name="clevatess_c",
+                    bgm_id=603,
+                    episode_file_count=26,
+                    watched_episode_count=1,
+                    episode_file_inventory=_build_inventory("clevatess_c"),
+                ),
+                models.LocalMedia(
+                    folder_name="clevatess_d",
+                    bgm_id=604,
+                    episode_file_count=26,
+                    watched_episode_count=24,
+                    episode_file_inventory=_build_inventory("clevatess_d"),
+                ),
+                models.LocalMedia(
+                    folder_name="clevatess_e",
+                    bgm_id=605,
+                    episode_file_count=26,
+                    watched_episode_count=25,
+                    episode_file_inventory=_build_inventory("clevatess_e"),
+                ),
+            ]
+        )
+
+        # (a) Only S01E01 watched -> Season 01 / S01E02
+        self.db.add(
+            models.PlaybackRecord(
+                folder_name="clevatess_a",
+                filename="Clevatess - S01E01.mkv",
+                watched_at=base,
+                is_stale=False,
+            )
+        )
+        # (b) S01E01..S01E12 watched (latest S01E12) -> Season 02 / S02E01
+        for ep in range(1, 13):
+            self.db.add(
+                models.PlaybackRecord(
+                    folder_name="clevatess_b",
+                    filename=f"Clevatess - S01E{ep:02d}.mkv",
+                    watched_at=base - timedelta(minutes=13 - ep),
+                    is_stale=False,
+                )
+            )
+        # (c) Skipped ahead to S01E05 (E01..E04 unwatched) -> Season 01 / S01E06
+        self.db.add(
+            models.PlaybackRecord(
+                folder_name="clevatess_c",
+                filename="Clevatess - S01E05.mkv",
+                watched_at=base - timedelta(minutes=20),
+                is_stale=False,
+            )
+        )
+        # (d) Latest watched S02E13, S01E03 and Season 00 unwatched -> wraps back to earliest unwatched main ep (S01E03)
+        for ep in [1, 2, *range(4, 13)]:
+            self.db.add(
+                models.PlaybackRecord(
+                    folder_name="clevatess_d",
+                    filename=f"Clevatess - S01E{ep:02d}.mkv",
+                    watched_at=base - timedelta(minutes=60 - ep),
+                    is_stale=False,
+                )
+            )
+        for ep in range(1, 14):
+            self.db.add(
+                models.PlaybackRecord(
+                    folder_name="clevatess_d",
+                    filename=f"Clevatess - S02E{ep:02d}.mkv",
+                    watched_at=base - timedelta(minutes=45 - ep),
+                    is_stale=False,
+                )
+            )
+        # (e) All regular Season 01 + Season 02 watched, Season 00/S00E01.mkv still unwatched -> Season 00 / S00E01.mkv
+        for ep in range(1, 13):
+            self.db.add(
+                models.PlaybackRecord(
+                    folder_name="clevatess_e",
+                    filename=f"Clevatess - S01E{ep:02d}.mkv",
+                    watched_at=base - timedelta(minutes=90 - ep),
+                    is_stale=False,
+                )
+            )
+        for ep in range(1, 14):
+            self.db.add(
+                models.PlaybackRecord(
+                    folder_name="clevatess_e",
+                    filename=f"Clevatess - S02E{ep:02d}.mkv",
+                    watched_at=base - timedelta(minutes=75 - ep),
+                    is_stale=False,
+                )
+            )
+        self.db.commit()
+
+        cw = {item["folder_name"]: item for item in get_dashboard_summary(self.db)["continue_watching"]}
+
+        self.assertEqual(cw["clevatess_a"]["next_season"], "Season 01")
+        self.assertEqual(cw["clevatess_a"]["next_episode_filename"], "Clevatess - S01E02.mkv")
+        self.assertEqual(
+            cw["clevatess_a"]["next_episode_rel_path"],
+            "clevatess_a/Season 01/Clevatess - S01E02.mkv",
+        )
+
+        self.assertEqual(cw["clevatess_b"]["next_season"], "Season 02")
+        self.assertEqual(cw["clevatess_b"]["next_episode_filename"], "Clevatess - S02E01.mkv")
+        self.assertEqual(
+            cw["clevatess_b"]["next_episode_rel_path"],
+            "clevatess_b/Season 02/Clevatess - S02E01.mkv",
+        )
+
+        self.assertEqual(cw["clevatess_c"]["next_season"], "Season 01")
+        self.assertEqual(cw["clevatess_c"]["next_episode_filename"], "Clevatess - S01E06.mkv")
+        self.assertEqual(
+            cw["clevatess_c"]["next_episode_rel_path"],
+            "clevatess_c/Season 01/Clevatess - S01E06.mkv",
+        )
+
+        self.assertEqual(cw["clevatess_d"]["next_season"], "Season 01")
+        self.assertEqual(cw["clevatess_d"]["next_episode_filename"], "Clevatess - S01E03.mkv")
+        self.assertEqual(
+            cw["clevatess_d"]["next_episode_rel_path"],
+            "clevatess_d/Season 01/Clevatess - S01E03.mkv",
+        )
+
+        self.assertEqual(cw["clevatess_e"]["next_season"], "Season 00")
+        self.assertEqual(cw["clevatess_e"]["next_episode_filename"], "S00E01.mkv")
+        self.assertEqual(
+            cw["clevatess_e"]["next_episode_rel_path"],
+            "clevatess_e/Season 00/S00E01.mkv",
+        )
 
     def test_recent_watched_dedup_cap_highest_ep_and_completed(self) -> None:
         base = datetime(2026, 6, 15, 12, 0, 0)

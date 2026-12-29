@@ -23,6 +23,9 @@ _CONTINUE_WATCHING_LIMIT = 8
 _TOP_LIST_LIMIT = 10
 _RSS_WINDOW_DAYS = 7
 _SEASON_EP_LABEL_RE = re.compile(r"S\d{1,3}E\d{1,4}(?:\.\d+)?", re.IGNORECASE)
+_SEASON_NUM_RE = re.compile(r"^season\s*(\d+)\b", re.IGNORECASE)
+_MOVIE_OVA_BUCKET_RE = re.compile(r"剧场版|劇場版|movie|\bova\b", re.IGNORECASE)
+_SPECIAL_BUCKET_RE = re.compile(r"specials?|others?|\bsp\b", re.IGNORECASE)
 
 
 def _to_local_date(value: datetime | None) -> date | None:
@@ -103,8 +106,24 @@ def _season_from_rel_path(rel_path: str | None) -> str | None:
     if len(parts) >= 3:
         return parts[1]
     if len(parts) == 2:
-        return "Season 01"
+        return "剧场版/OVA" if _MOVIE_OVA_BUCKET_RE.search(parts[1]) else "Season 01"
     return None
+
+
+def _season_sort_key(season_name: str | None) -> tuple[int, int, str]:
+    if not season_name:
+        return (4, 0, "")
+    clean = season_name.strip()
+    cf = clean.casefold()
+    match = _SEASON_NUM_RE.match(clean)
+    if match:
+        num = int(match.group(1))
+        return (0, num, cf) if num >= 1 else (3, 0, cf)
+    if _SPECIAL_BUCKET_RE.search(clean):
+        return (3, 0, cf)
+    if _MOVIE_OVA_BUCKET_RE.search(clean):
+        return (2, 0, cf)
+    return (1, 0, cf)
 
 
 def _format_episode_label(filename: str) -> str:
@@ -117,10 +136,36 @@ def _format_episode_label(filename: str) -> str:
     return filename
 
 
+def _find_next_unwatched(
+    entries: list[tuple[tuple[tuple[int, int, str], float, str, str], int, str | None, str, str]],
+    watched_names: set[str],
+    anchor_filename: str | None,
+) -> tuple[tuple[tuple[int, int, str], float, str, str], int, str | None, str, str] | None:
+    if not entries:
+        return None
+    anchor_idx = (
+        next((i for i, e in enumerate(entries) if e[3] == anchor_filename), None)
+        if anchor_filename
+        else None
+    )
+    if anchor_idx is not None:
+        for entry in entries[anchor_idx + 1 :]:
+            if entry[3] not in watched_names:
+                return entry
+        for entry in entries[:anchor_idx]:
+            if entry[3] not in watched_names:
+                return entry
+        return None
+    for entry in entries:
+        if entry[3] not in watched_names:
+            return entry
+    return None
+
+
 def _pick_next_episode(
     item: models.LocalMedia,
     watched_rows: list[Any],
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     inventory = library_inventory.load(item)
     watched_names = {row.filename for row in watched_rows if row.filename}
     latest_row = max(
@@ -130,33 +175,48 @@ def _pick_next_episode(
     )
     latest_filename = latest_row.filename if latest_row and latest_row.filename else None
 
-    if inventory:
-        real_episodes: list[tuple[tuple[float, str], str, str]] = []
-        rel_by_filename: dict[str, str] = {}
-        for rel_path, is_real in inventory.items():
-            norm_rel = rel_path.replace("\\", "/")
-            filename = norm_rel.rsplit("/", 1)[-1]
-            if not filename:
-                continue
-            rel_by_filename.setdefault(filename, norm_rel)
-            if is_real:
-                ep_num = _safe_episode_number(filename)
-                sort_key = (ep_num if ep_num is not None else 999999.0, filename.casefold())
-                real_episodes.append((sort_key, norm_rel, filename))
-        real_episodes.sort(key=lambda entry: entry[0])
+    if not inventory:
+        return None, latest_filename, None
 
-        for _, norm_rel, filename in real_episodes:
-            if filename not in watched_names:
-                return _season_from_rel_path(norm_rel), filename
+    all_entries: list[tuple[tuple[tuple[int, int, str], float, str, str], int, str | None, str, str]] = []
+    real_episodes: list[tuple[tuple[tuple[int, int, str], float, str, str], int, str | None, str, str]] = []
+    for rel_path, is_real in inventory.items():
+        norm_rel = rel_path.replace("\\", "/")
+        filename = norm_rel.rsplit("/", 1)[-1]
+        if not filename:
+            continue
+        season = _season_from_rel_path(norm_rel)
+        season_key = _season_sort_key(season)
+        ep_num = _safe_episode_number(filename)
+        sort_key = (season_key, ep_num if ep_num is not None else 999999.0, filename.casefold(), norm_rel.casefold())
+        entry = (sort_key, season_key[0], season, filename, norm_rel)
+        all_entries.append(entry)
+        if is_real:
+            real_episodes.append(entry)
 
-        if latest_filename:
-            return _season_from_rel_path(rel_by_filename.get(latest_filename)), latest_filename
-        if real_episodes:
-            _, norm_rel, filename = real_episodes[0]
-            return _season_from_rel_path(norm_rel), filename
-        return None, None
+    all_entries.sort(key=lambda e: e[0])
+    real_episodes.sort(key=lambda e: e[0])
 
-    return None, latest_filename
+    main_episodes = [e for e in real_episodes if e[1] < 3]
+    extra_episodes = [e for e in real_episodes if e[1] >= 3]
+
+    chosen = _find_next_unwatched(main_episodes, watched_names, latest_filename)
+    if chosen is None:
+        chosen = _find_next_unwatched(extra_episodes, watched_names, latest_filename)
+    if chosen is not None:
+        return chosen[2], chosen[3], chosen[4]
+
+    if latest_filename:
+        matched = next((e for e in real_episodes if e[3] == latest_filename), None) or next(
+            (e for e in all_entries if e[3] == latest_filename),
+            None,
+        )
+        if matched is not None:
+            return matched[2], matched[3], matched[4]
+        return None, latest_filename, None
+    if real_episodes:
+        return real_episodes[0][2], real_episodes[0][3], real_episodes[0][4]
+    return None, None, None
 
 
 def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str, Any]:
@@ -386,7 +446,7 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
         display_title, bgm_id, cover_url = _display_info(item, item.folder_name)
         ep_watched = int(item.watched_episode_count or 0)
         ep_total = int(item.episode_file_count or 0)
-        next_season, next_episode_filename = _pick_next_episode(
+        next_season, next_episode_filename, next_episode_rel_path = _pick_next_episode(
             item,
             playback_by_folder.get(item.folder_name, []),
         )
@@ -401,6 +461,7 @@ def get_dashboard_summary(db: Session, *, today: date | None = None) -> dict[str
                 "progress_percent": _safe_rate(ep_watched, ep_total),
                 "next_season": next_season,
                 "next_episode_filename": next_episode_filename,
+                "next_episode_rel_path": next_episode_rel_path,
             }
         )
 

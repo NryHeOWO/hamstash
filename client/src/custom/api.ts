@@ -112,6 +112,7 @@ export interface LibraryJumpTarget {
   bgmId?: number | null;
   season?: string | null;
   filename?: string | null;
+  relPath?: string | null;
 }
 
 export interface UnwatchEpisodePayload {

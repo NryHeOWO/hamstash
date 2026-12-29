@@ -25,6 +25,7 @@ import EntryPickerDialog, { type EntryPickerRequest } from "./EntryPickerDialog"
 import ImagePickerDialog from "./ImagePickerDialog";
 import SubtitleDialog from "./SubtitleDialog";
 import { unwatchEpisode } from "../../custom/api"; // [custom]
+import { resolveLibraryJumpTarget } from "../../custom/jumpTarget"; // [custom]
 import BatchDanmakuDialog from "../../custom/components/BatchDanmakuDialog"; // [custom]
 import DanmakuDialog from "../../custom/components/DanmakuDialog"; // [custom]
 import ThemesDrawer from "../../custom/components/ThemesDrawer"; // [custom]
@@ -66,7 +67,7 @@ export default function LibraryDetailView({
   onEpisodeRemoved: (relPath: string) => void;
   onReloadMeta: () => void;
   onOpenRegroup: (target: RegroupTarget) => void;
-  initialJumpTarget?: { season?: string | null; filename?: string | null } | null; // [custom]
+  initialJumpTarget?: { season?: string | null; filename?: string | null; relPath?: string | null } | null; // [custom]
   onJumpConsumed?: () => void; // [custom]
   onEpisodeUnwatched?: (ep: Episode, seasonName: string) => void; // [custom]
 }) {
@@ -97,7 +98,7 @@ export default function LibraryDetailView({
   const bodyRef = useRef<HTMLDivElement>(null);
   const seasonRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const episodeRefs = useRef<Record<string, HTMLDivElement | null>>({}); // [custom]
-  const [highlightedFilename, setHighlightedFilename] = useState<string | null>(null); // [custom]
+  const [highlightedRelPath, setHighlightedRelPath] = useState<string | null>(null); // [custom]
   const [highlightedSeason, setHighlightedSeason] = useState<string | null>(null); // [custom]
   const [unwatchingKey, setUnwatchingKey] = useState<string | null>(null); // [custom]
   const [unwatchError, setUnwatchError] = useState<string | null>(null); // [custom]
@@ -134,23 +135,22 @@ export default function LibraryDetailView({
       return;
     }
     if (detailLoading || !detail) return;
-    const key = `${detail.folder_name}::${initialJumpTarget.season ?? ""}::${initialJumpTarget.filename ?? ""}`;
+    const key = `${detail.folder_name}::${initialJumpTarget.season ?? ""}::${initialJumpTarget.filename ?? ""}::${initialJumpTarget.relPath ?? ""}`;
     if (jumpTargetKeyRef.current === key) return;
     jumpTargetKeyRef.current = key;
 
-    const targetFile = initialJumpTarget.filename ?? null;
-    const targetSeason = initialJumpTarget.season ?? null;
-    const epEl = targetFile ? episodeRefs.current[targetFile] : null;
-    const seasonEl = targetSeason ? seasonRefs.current[targetSeason] : null;
+    const resolved = resolveLibraryJumpTarget(detail.seasons, initialJumpTarget);
+    const epEl = resolved.episodeRelPath ? episodeRefs.current[resolved.episodeRelPath] : null;
+    const seasonEl = resolved.seasonName ? seasonRefs.current[resolved.seasonName] : null;
 
     if (epEl) {
       epEl.scrollIntoView({ behavior: "smooth", block: "center" });
-      setHighlightedFilename(targetFile);
+      setHighlightedRelPath(resolved.episodeRelPath);
       setHighlightedSeason(null);
     } else if (seasonEl) {
       seasonEl.scrollIntoView({ behavior: "smooth", block: "center" });
-      setHighlightedSeason(targetSeason);
-      setHighlightedFilename(null);
+      setHighlightedSeason(resolved.seasonName);
+      setHighlightedRelPath(null);
     } else {
       onJumpConsumed?.();
       return;
@@ -158,7 +158,7 @@ export default function LibraryDetailView({
 
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = window.setTimeout(() => {
-      setHighlightedFilename(null);
+      setHighlightedRelPath(null);
       setHighlightedSeason(null);
       highlightTimerRef.current = null;
       onJumpConsumed?.();
@@ -567,10 +567,10 @@ export default function LibraryDetailView({
                       <div
                         key={ep.rel_path}
                         ref={(el) => {
-                          episodeRefs.current[ep.filename] = el;
+                          episodeRefs.current[ep.rel_path] = el;
                         }}
                         className={`flex items-center justify-between gap-3 rounded-md px-2 py-2 transition-all hover:bg-paper/5 ${
-                          highlightedFilename === ep.filename ? "ring-2 ring-vermillion bg-vermillion/15" : ""
+                          highlightedRelPath === ep.rel_path ? "ring-2 ring-vermillion bg-vermillion/15" : ""
                         }`}
                       >
                         <div className="min-w-0 flex-1">

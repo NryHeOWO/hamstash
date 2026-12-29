@@ -67,6 +67,7 @@ interface ContinueWatchingItem {
   progress_percent: number;
   next_season?: string | null;
   next_episode_filename?: string | null;
+  next_episode_rel_path?: string | null;
 }
 
 interface DashboardSummary {
@@ -367,6 +368,7 @@ export default function DashboardPage({ onOpenLibrary, onOpenLibraryItem }: Dash
                         bgmId: item.bgm_id,
                         season: item.next_season,
                         filename: item.next_episode_filename,
+                        relPath: item.next_episode_rel_path,
                       });
                     }
                   }}

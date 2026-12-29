@@ -31,7 +31,7 @@ export default function LibraryPage({ onSelectAnime, onManualMatch, jumpTarget, 
   const [restored] = useState(() => takeLibraryDetailSession());
   const [animes, setAnimes] = useState<LibraryAnime[]>([]);
   const [selectedAnime, setSelectedAnime] = useState<LibraryAnime | null>(restored?.anime ?? null);
-  const [pendingDetailJump, setPendingDetailJump] = useState<{ season?: string | null; filename?: string | null } | null>(null); // [custom]
+  const [pendingDetailJump, setPendingDetailJump] = useState<{ season?: string | null; filename?: string | null; relPath?: string | null } | null>(null); // [custom]
   const [detail, setDetail] = useState<AnimeDetail | null>(null);
   const [animeMeta, setAnimeMeta] = useState<AnimeMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -270,8 +270,8 @@ export default function LibraryPage({ onSelectAnime, onManualMatch, jumpTarget, 
     if (match) {
       openDetail(match);
       setPendingDetailJump(
-        jumpTarget.season || jumpTarget.filename
-          ? { season: jumpTarget.season, filename: jumpTarget.filename }
+        jumpTarget.season || jumpTarget.filename || jumpTarget.relPath
+          ? { season: jumpTarget.season, filename: jumpTarget.filename, relPath: jumpTarget.relPath }
           : null,
       );
     }

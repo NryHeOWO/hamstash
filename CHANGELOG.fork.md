@@ -31,6 +31,9 @@
   - 精簡 `ThemesDrawer` 為純 OP/ED 分組清單，每列提供一鍵複製「歌名 - 歌手名」按鈕，且不因背景遮罩拖曳誤關。
 
 ### 修復
+- **多季番劇「繼續觀看」下一集定位錯誤**（`server/custom/services/dashboard_stats.py`、`client/src/custom/jumpTarget.ts`、`DashboardPage.tsx`、`LibraryPage.tsx`、`LibraryDetailView.tsx`）：
+  - 改以升序季別與集數（`Season 01` < `Season 02` < …，作品名桶／劇場版／OVA 次之，`Season 00` / `Specials` / `Others` 最後）並從最新觀看紀錄（`watched_at`）往後尋找第一個未看正片集數，跨季接續 `S01E12 → S02E01`，之後全已看時才退回最早未看正片集數；同時回傳 `next_episode_rel_path`。
+  - 前端詳情頁跳轉改以 `rel_path` 與 `season + filename` 精準定位高亮（不再以裸 `filename` 誤中上方其他季別），並新增前後端多季回歸測試。
 - **AnimeThemes 503 容錯與 Jikan v4／MyAnimeList 自動備援**（`server/custom/services/animethemes_client.py`、`themes_download.py`、`ThemesDrawer.tsx`）：
   - AnimeThemes.moe 回傳 `429`/`502`/`503` 時執行有限次數短退避重試並立即熔斷，自動備援改查 `Jikan API v4`（`/v4/anime/{mal_id}/themes` 與 `/v4/anime?q=...`）；若 Jikan 連線逾時則再自動備援直連 MyAnimeList（`/anime/{mal_id}` 與 `/search/prefix.json`）。
   - 新增 `parse_mal_theme_string()` 解析編號、`feat.`、括號日文原名、`(CV: ...)` 與 `(eps ...)` 集數。

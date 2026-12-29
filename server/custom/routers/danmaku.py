@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import tempfile
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +11,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from custom.config import load_custom_settings
-from custom.services import danmaku_ass, danmaku_bahamut, danmaku_bilibili
+from custom.services import (
+    danmaku_ass,
+    danmaku_bahamut,
+    danmaku_bilibili,
+    danmaku_mappings,
+    danmaku_titles,
+)
 from custom.services.danmaku_types import DanmakuError, DanmakuOptions
 from database import get_db
 import models
@@ -26,6 +33,11 @@ _DANMAKU_GENERATED_SUFFIXES = (".danmaku.ass", ".danmaku-merged.ass")
 class DanmakuSearchRequest(BaseModel):
     source: Literal["bilibili", "bahamut"]
     query: str = Field(min_length=1, max_length=500)
+    fallback_queries: list[str] | None = Field(default=None, max_length=8)
+
+
+class DanmakuBatchStatusRequest(BaseModel):
+    rel_paths: list[str] = Field(min_length=1, max_length=200)
 
 
 class DanmakuDownloadRequest(BaseModel):
@@ -41,6 +53,14 @@ class DanmakuDownloadRequest(BaseModel):
     scroll_duration_sec: float | None = Field(default=None, ge=2.0, le=30.0)
     max_density: int | None = Field(default=None, ge=0, le=200)
     time_offset_sec: float = Field(default=0.0, ge=-3600.0, le=3600.0)
+    bgm_id: int | None = None
+    season: str | None = Field(default=None, max_length=200)
+    folder_name: str | None = Field(default=None, max_length=260)
+    work_id: str | None = Field(default=None, max_length=200)
+    work_title: str | None = Field(default=None, max_length=300)
+    work_cover: str | None = Field(default=None, max_length=1000)
+    work_subtitle: str | None = Field(default=None, max_length=300)
+    work_episode_count: int | None = None
 
 
 def _resolve_video(root: Path, rel_path: str) -> Path:
@@ -110,19 +130,109 @@ def _match_episode_id(
     return None
 
 
+def _find_matching_external_ass(video: Path) -> Path | None:
+    stem_prefix = (video.stem + ".").casefold()
+    stem_exact = video.stem.casefold()
+    matches: list[Path] = []
+    try:
+        for entry in video.parent.iterdir():
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.suffix.lower() != ".ass":
+                continue
+            if _is_generated_danmaku_ass(entry.name):
+                continue
+            name_cf = entry.name.casefold()
+            if name_cf.startswith(stem_prefix) or entry.stem.casefold() == stem_exact:
+                matches.append(entry)
+    except OSError:
+        return None
+    if not matches:
+        return None
+    matches.sort(key=lambda p: p.name.casefold())
+    return matches[0]
+
+
+@router.get("/context")
+async def get_danmaku_context(
+    folder_name: str | None = Query(default=None, max_length=260),
+    season: str | None = Query(default=None, max_length=200),
+    bgm_id: int | None = Query(default=None),
+    title: str | None = Query(default=None, max_length=300),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    resolved_bgm_id = bgm_id
+    if resolved_bgm_id is None and folder_name:
+        media = db.query(models.LocalMedia).filter_by(folder_name=folder_name).first()
+        if media is not None:
+            resolved_bgm_id = media.bgm_id
+
+    remembered = danmaku_mappings.get_mapping(
+        bgm_id=resolved_bgm_id,
+        folder_name=folder_name,
+        season=season,
+    )
+    fallback_title = (title or folder_name or "").strip()
+    title_info = await danmaku_titles.resolve_taiwan_title_candidates(
+        db,
+        bgm_id=resolved_bgm_id,
+        fallback_title=fallback_title,
+    )
+    return {
+        "taiwan_title": title_info["taiwan_title"],
+        "candidates": title_info["candidates"],
+        "remembered": remembered,
+    }
+
+
+@router.post("/batch-status")
+def batch_danmaku_status(
+    req: DanmakuBatchStatusRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    root = get_library_root(db)
+    tools = danmaku_ass.detect_mkv_sub_tools()
+    items: list[dict[str, Any]] = []
+    for rel_path in req.rel_paths:
+        video = _resolve_video(root, rel_path)
+        standalone = video.with_name(f"{video.stem}.danmaku.ass")
+        merged = video.with_name(f"{video.stem}.danmaku-merged.ass")
+        best_sub = _find_matching_external_ass(video)
+        items.append(
+            {
+                "rel_path": rel_path,
+                "filename": video.name,
+                "video_stem": video.stem,
+                "episode_num": subtitles.episode_number(video.stem),
+                "has_danmaku_ass": standalone.is_file(),
+                "has_merged_ass": merged.is_file(),
+                "best_merge_sub": best_sub.name if best_sub else None,
+                "is_mkv": video.suffix.lower() in (".mkv", ".mks", ".mka"),
+            }
+        )
+    return {
+        "embedded_sub_tool": tools["tool"],
+        "items": items,
+    }
+
+
 @router.post("/search")
 async def search_danmaku(req: DanmakuSearchRequest) -> dict[str, Any]:
     try:
         if req.source == "bilibili":
             result = await danmaku_bilibili.search_bilibili(req.query)
         else:
-            result = await danmaku_bahamut.search_bahamut(req.query)
+            result = await danmaku_bahamut.search_bahamut(
+                req.query,
+                extra_candidates=req.fallback_queries,
+            )
     except DanmakuError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     return {
         "source": req.source,
         "items": result["items"],
         "warning": result.get("warning"),
+        "matched_query": result.get("matched_query"),
     }
 
 
@@ -160,7 +270,7 @@ async def list_danmaku_episodes(
 
 
 @router.get("/existing-subs")
-def list_existing_subs(
+async def list_existing_subs(
     rel_path: str = Query(min_length=1, max_length=2048),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -195,10 +305,28 @@ def list_existing_subs(
         raise HTTPException(503, "无法读取视频所在目录，请检查媒体库连接") from exc
 
     items.sort(key=lambda item: (0 if item["matches_video"] else 1, item["filename"].casefold()))
+
+    is_mkv = video.suffix.lower() in (".mkv", ".mks", ".mka")
+    embedded_sub_tool: str | None = None
+    embedded_best_track: dict[str, Any] | None = None
+    embedded_reason: str | None = None
+    if is_mkv:
+        try:
+            probe = await asyncio.to_thread(danmaku_ass.probe_embedded_subtitles, video)
+            embedded_sub_tool = probe.get("tool")
+            embedded_best_track = probe.get("best_track")
+            embedded_reason = probe.get("reason")
+        except Exception:
+            embedded_reason = "探測 MKV 內封字幕失敗"
+
     return {
         "video_filename": video.name,
         "video_stem": video.stem,
         "items": items,
+        "is_mkv": is_mkv,
+        "embedded_sub_tool": embedded_sub_tool,
+        "embedded_best_track": embedded_best_track,
+        "embedded_reason": embedded_reason,
     }
 
 
@@ -220,9 +348,13 @@ async def download_danmaku(
     if req.mode in ("merged", "both"):
         _check_windows_filename_limit(merged_name)
 
-    merge_source: Path | None = None
+    explicit_merge_source: Path | None = None
+    auto_merge_source: Path | None = None
     if req.mode in ("merged", "both"):
-        merge_source = _resolve_merge_target(video, req.merge_target_sub, merged_path)
+        if req.merge_target_sub and req.merge_target_sub.strip():
+            explicit_merge_source = _resolve_merge_target(video, req.merge_target_sub, merged_path)
+        else:
+            auto_merge_source = _find_matching_external_ass(video)
 
     cfg = load_custom_settings()
     options = DanmakuOptions(
@@ -252,6 +384,8 @@ async def download_danmaku(
 
     written_files: list[dict[str, Any]] = []
     rendered_count = 0
+    fallback_to_standalone = False
+    warnings: list[str] = []
 
     try:
         if req.mode in ("standalone", "both"):
@@ -264,30 +398,95 @@ async def download_danmaku(
                     "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
                 }
             )
-        if req.mode in ("merged", "both") and merge_source is not None:
-            res = await asyncio.to_thread(
-                danmaku_ass.merge_ass_with_danmaku,
-                merge_source,
-                items,
-                options,
-                merged_path,
-            )
-            rendered_count = int(res["count"])
-            written_files.append(
-                {
-                    "kind": "merged",
-                    "filename": merged_name,
-                    "merged_from": merge_source.name,
-                    "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
-                }
-            )
+
+        if req.mode in ("merged", "both"):
+            merge_source = explicit_merge_source or auto_merge_source
+            if merge_source is not None:
+                res = await asyncio.to_thread(
+                    danmaku_ass.merge_ass_with_danmaku,
+                    merge_source,
+                    items,
+                    options,
+                    merged_path,
+                )
+                rendered_count = int(res["count"])
+                written_files.append(
+                    {
+                        "kind": "merged",
+                        "filename": merged_name,
+                        "merged_from": merge_source.name,
+                        "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
+                    }
+                )
+            else:
+                extracted_ok = False
+                extract_reason = "未找到可合併的外掛 .ass 對話字幕"
+                if video.suffix.lower() in (".mkv", ".mks", ".mka"):
+                    with tempfile.TemporaryDirectory(prefix="hamstash-mkvsub-") as tmp_dir:
+                        try:
+                            extracted_path, track = await asyncio.to_thread(
+                                danmaku_ass.extract_embedded_chinese_ass,
+                                video,
+                                Path(tmp_dir),
+                            )
+                            res = await asyncio.to_thread(
+                                danmaku_ass.merge_ass_with_danmaku,
+                                extracted_path,
+                                items,
+                                options,
+                                merged_path,
+                            )
+                            rendered_count = int(res["count"])
+                            written_files.append(
+                                {
+                                    "kind": "merged",
+                                    "filename": merged_name,
+                                    "merged_from": f"[MKV 內封軌 #{track['index']}: {track.get('label') or track.get('codec')}]",
+                                    "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
+                                }
+                            )
+                            extracted_ok = True
+                        except RuntimeError as exc:
+                            extract_reason = str(exc)
+
+                if not extracted_ok:
+                    fallback_to_standalone = True
+                    _check_windows_filename_limit(standalone_name)
+                    if not any(f["kind"] == "standalone" for f in written_files):
+                        res = await asyncio.to_thread(danmaku_ass.generate_ass_file, items, options, standalone_path)
+                        rendered_count = int(res["count"])
+                        written_files.append(
+                            {
+                                "kind": "standalone",
+                                "filename": standalone_name,
+                                "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
+                            }
+                        )
+                    warnings.append(f"{extract_reason}，已自動退回產生獨立彈幕檔 {standalone_name}")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(503, f"写入弹幕 ASS 文件失败，请检查目录权限或媒体库连接（{exc.strerror or exc}）") from exc
 
+    # Persist selected work mapping best-effort after successful write.
+    if req.work_id:
+        try:
+            inferred_folder = req.folder_name or video.relative_to(root.resolve()).parts[0]
+            danmaku_mappings.save_mapping(
+                bgm_id=req.bgm_id,
+                folder_name=inferred_folder,
+                season=req.season,
+                source=req.source,
+                work_id=req.work_id,
+                title=req.work_title or req.work_id,
+                cover=req.work_cover,
+                subtitle=req.work_subtitle,
+                episode_count=req.work_episode_count,
+            )
+        except Exception:
+            warnings.append("彈幕已儲存，但記憶對應作品失敗")
+
     # Refresh folder size cache best-effort without masking successful file writes.
-    cache_warning: str | None = None
     try:
         folder_name = video.relative_to(root.resolve()).parts[0]
         media = db.query(models.LocalMedia).filter_by(folder_name=folder_name).first()
@@ -296,7 +495,7 @@ async def download_danmaku(
             db.commit()
     except Exception:
         db.rollback()
-        cache_warning = "弹幕已保存，文件夹大小缓存暂未刷新"
+        warnings.append("弹幕已保存，文件夹大小缓存暂未刷新")
 
     return {
         "source": req.source,
@@ -305,5 +504,6 @@ async def download_danmaku(
         "total_fetched": len(items),
         "rendered_count": rendered_count,
         "files": written_files,
-        "warning": cache_warning,
+        "fallback_to_standalone": fallback_to_standalone,
+        "warning": "；".join(warnings) if warnings else None,
     }

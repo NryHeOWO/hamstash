@@ -12,7 +12,7 @@ from services import id_mapping_cache
 from services.proxy import get_proxy_url, make_client
 
 API_BASE = "https://api.animethemes.moe/anime"
-INCLUDE_PARAM = "animethemes.animethemeentries.videos.audio,animethemes.song.artists"
+INCLUDE_PARAM = "animethemes.animethemeentries,animethemes.song.artists"
 HEADERS = {
     "User-Agent": "hamstash-fork/0.1 (personal project)",
     "Accept": "application/json",
@@ -96,8 +96,18 @@ def _theme_sort_key(theme: dict[str, Any]) -> tuple[int, int, str]:
     return (type_rank, seq if isinstance(seq, int) else 9999, theme.get("slug") or "")
 
 
+def _format_theme_label(theme_type: str, sequence: int | None, slug: str) -> str:
+    if theme_type and sequence:
+        return f"{theme_type}{sequence}"
+    if slug:
+        tail = slug.rsplit("-", 1)[-1]
+        if tail.upper().startswith(("OP", "ED", "IN")) and len(tail) <= 8:
+            return tail.upper()
+    return slug or theme_type or "THEME"
+
+
 def normalize_anime_response(payload: dict[str, Any], match_method: str) -> dict[str, Any] | None:
-    """Normalize an AnimeThemes API v1 /anime response payload into a flat structure."""
+    """Normalize an AnimeThemes API v1 /anime response payload into read-only song metadata."""
     anime_list = payload.get("anime") if isinstance(payload, dict) else None
     if not isinstance(anime_list, list) or not anime_list:
         return None
@@ -119,44 +129,27 @@ def normalize_anime_response(payload: dict[str, Any], match_method: str) -> dict
             if isinstance(artist, dict) and artist.get("name")
         ]
 
-        entries_out: list[dict[str, Any]] = []
-        raw_entries = theme.get("animethemeentries") or []
-        for entry in raw_entries:
+        ep_parts: list[str] = []
+        seen_eps: set[str] = set()
+        for entry in theme.get("animethemeentries") or []:
             if not isinstance(entry, dict):
                 continue
-            videos_out: list[dict[str, Any]] = []
-            raw_videos = entry.get("videos") or []
-            for video in raw_videos:
-                if not isinstance(video, dict):
-                    continue
-                audio = video.get("audio") if isinstance(video.get("audio"), dict) else {}
-                videos_out.append({
-                    "basename": str(video.get("basename") or ""),
-                    "filename": str(video.get("filename") or ""),
-                    "resolution": _to_int(video.get("resolution")),
-                    "nc": bool(video.get("nc")),
-                    "subbed": bool(video.get("subbed")),
-                    "source": str(video.get("source") or ""),
-                    "overlap": str(video.get("overlap") or ""),
-                    "size": _to_int(video.get("size")),
-                    "link": str(video.get("link") or ""),
-                    "audio_link": str(audio.get("link") or ""),
-                })
-            entries_out.append({
-                "version": _to_int(entry.get("version")),
-                "episodes": str(entry.get("episodes") or ""),
-                "nsfw": bool(entry.get("nsfw")),
-                "spoiler": bool(entry.get("spoiler")),
-                "videos": videos_out,
-            })
+            ep_text = str(entry.get("episodes") or "").strip()
+            if ep_text and ep_text not in seen_eps:
+                seen_eps.add(ep_text)
+                ep_parts.append(ep_text)
 
+        slug = str(theme.get("slug") or "")
+        theme_type = str(theme.get("type") or "").upper()
+        sequence = _to_int(theme.get("sequence"))
         themes_out.append({
-            "slug": str(theme.get("slug") or ""),
-            "type": str(theme.get("type") or "").upper(),
-            "sequence": _to_int(theme.get("sequence")),
+            "slug": slug,
+            "type": theme_type,
+            "sequence": sequence,
+            "label": _format_theme_label(theme_type, sequence, slug),
             "song_title": str(song.get("title") or ""),
             "artists": artists,
-            "entries": entries_out,
+            "episodes": ", ".join(ep_parts),
         })
 
     themes_out.sort(key=_theme_sort_key)

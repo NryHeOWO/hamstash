@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
+  BookmarkCheck,
   ChevronDown,
   ChevronUp,
   Download,
@@ -15,94 +15,49 @@ import {
 import { customFetch, getCustomSettings } from "../api";
 import type { Episode } from "../../pages/library/types";
 import { btnGhost, btnPrimary, control, seg, segOff, segOn } from "../../pages/library/ui";
-
-type DanmakuSource = "bilibili" | "bahamut";
-type OutputMode = "standalone" | "merged" | "both";
-
-interface SearchResultItem {
-  source: DanmakuSource;
-  id: string;
-  title: string;
-  cover: string | null;
-  episode_count: number | null;
-  subtitle: string | null;
-  direct: boolean;
-}
-
-interface SearchResponse {
-  source: DanmakuSource;
-  items: SearchResultItem[];
-  warning?: string | null;
-}
-
-interface DanmakuEpisodeItem {
-  episode_id: string;
-  ep_id?: string | null;
-  index: string;
-  title: string;
-  long_title: string;
-  badge?: string;
-  episode_num: number | null;
-  duration_sec: number | null;
-}
-
-interface EpisodesResponse {
-  source: DanmakuSource;
-  id: string;
-  title: string;
-  episodes: DanmakuEpisodeItem[];
-  episode_hint: number | null;
-  matched_episode_id: string | null;
-  warning?: string | null;
-}
-
-interface ExistingSubItem {
-  filename: string;
-  matches_video: boolean;
-  size_bytes: number;
-}
-
-interface ExistingSubsResponse {
-  video_filename: string;
-  video_stem: string;
-  items: ExistingSubItem[];
-}
-
-interface DownloadResultFile {
-  kind: "standalone" | "merged";
-  filename: string;
-  merged_from?: string;
-  play_res?: string;
-}
-
-interface DownloadResponse {
-  source: DanmakuSource;
-  episode_id: string;
-  mode: OutputMode;
-  total_fetched: number;
-  rendered_count: number;
-  files: DownloadResultFile[];
-  warning?: string | null;
-}
+import {
+  buildDownloadSummary,
+  formatDuration,
+  rememberedToSearchItem,
+  type DanmakuContextResponse,
+  type DanmakuEpisodeItem,
+  type DanmakuSource,
+  type DownloadResponse,
+  type EmbeddedSubTrack,
+  type EpisodesResponse,
+  type ExistingSubItem,
+  type ExistingSubsResponse,
+  type OutputMode,
+  type SearchResponse,
+  type SearchResultItem,
+} from "./danmakuShared";
 
 export interface DanmakuDialogProps {
   episode: Episode;
   title: string;
   label?: string;
+  folderName?: string;
+  seasonName?: string;
+  bgmId?: number | null;
+  onSuccess?: (message: string) => void;
   onClose: () => void;
 }
 
-function formatDuration(sec: number | null): string | null {
-  if (sec == null || !Number.isFinite(sec) || sec <= 0) return null;
-  const total = Math.round(sec);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogProps) {
+export function DanmakuDialog({
+  episode,
+  title,
+  label,
+  folderName,
+  seasonName,
+  bgmId,
+  onSuccess,
+  onClose,
+}: DanmakuDialogProps) {
   const [source, setSource] = useState<DanmakuSource>("bilibili");
   const [query, setQuery] = useState(title);
+  const [context, setContext] = useState<DanmakuContextResponse | null>(null);
+  const [usedRemembered, setUsedRemembered] = useState(false);
+
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
   const [searchAttempted, setSearchAttempted] = useState(false);
@@ -116,6 +71,9 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
 
   const [existingSubs, setExistingSubs] = useState<ExistingSubItem[]>([]);
   const [videoStem, setVideoStem] = useState<string>(() => episode.filename.replace(/\.[^.]+$/, ""));
+  const [isMkv, setIsMkv] = useState(false);
+  const [embeddedBestTrack, setEmbeddedBestTrack] = useState<EmbeddedSubTrack | null>(null);
+  const [embeddedReason, setEmbeddedReason] = useState<string | null>(null);
   const [subsLoading, setSubsLoading] = useState(false);
 
   const [mode, setMode] = useState<OutputMode>("standalone");
@@ -134,8 +92,15 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
-  const [result, setResult] = useState<DownloadResponse | null>(null);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const busy = searching || episodesLoading || downloading;
   const needsMergeTarget = mode === "merged" || mode === "both";
@@ -146,8 +111,12 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
       const data = await customFetch<ExistingSubsResponse>(
         `/custom/danmaku/existing-subs?rel_path=${encodeURIComponent(episode.rel_path)}`
       );
+      if (!mountedRef.current) return;
       setVideoStem(data.video_stem);
       setExistingSubs(data.items);
+      setIsMkv(!!data.is_mkv);
+      setEmbeddedBestTrack(data.embedded_best_track ?? null);
+      setEmbeddedReason(data.embedded_reason ?? null);
       if (data.items.length > 0) {
         const preferred = data.items.find((item) => item.matches_video) ?? data.items[0];
         setMergeTargetSub((prev) =>
@@ -157,11 +126,45 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
         setMergeTargetSub("");
       }
     } catch {
+      if (!mountedRef.current) return;
       setExistingSubs([]);
+      setEmbeddedBestTrack(null);
+      setEmbeddedReason(null);
     } finally {
-      setSubsLoading(false);
+      if (mountedRef.current) setSubsLoading(false);
     }
   }, [episode.rel_path]);
+
+  const loadEpisodes = useCallback(
+    async (item: SearchResultItem, opts?: { fromRemembered?: boolean }) => {
+      setSelectedWork(item);
+      setEpisodesLoading(true);
+      setError(null);
+      setUsedRemembered(!!opts?.fromRemembered);
+      try {
+        const params = new URLSearchParams({
+          source: item.source,
+          id: item.id,
+          rel_path: episode.rel_path,
+        });
+        const data = await customFetch<EpisodesResponse>(`/custom/danmaku/episodes?${params.toString()}`);
+        if (!mountedRef.current) return;
+        setEpisodes(data.episodes);
+        setMatchedEpisodeId(data.matched_episode_id);
+        setEpisodeHint(data.episode_hint);
+        setSelectedEpisodeId(data.matched_episode_id ?? data.episodes[0]?.episode_id ?? null);
+        if (data.warning) setWarning(data.warning);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setEpisodes([]);
+        setSelectedEpisodeId(null);
+        setError(err instanceof Error ? err.message : "取得劇集清單失敗");
+      } finally {
+        if (mountedRef.current) setEpisodesLoading(false);
+      }
+    },
+    [episode.rel_path]
+  );
 
   useEffect(() => {
     let active = true;
@@ -179,19 +182,37 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
       .catch(() => {
         // Keep built-in defaults if custom settings endpoint is unavailable.
       });
+
     void loadExistingSubs();
+
+    const params = new URLSearchParams();
+    if (folderName) params.set("folder_name", folderName);
+    if (seasonName) params.set("season", seasonName);
+    if (bgmId) params.set("bgm_id", String(bgmId));
+    if (title.trim()) params.set("title", title.trim());
+
+    void customFetch<DanmakuContextResponse>(`/custom/danmaku/context?${params.toString()}`)
+      .then((ctx) => {
+        if (!active) return;
+        setContext(ctx);
+        const lastSrc = ctx.remembered?.last_source;
+        const entry = lastSrc ? ctx.remembered?.sources?.[lastSrc] : undefined;
+        if (lastSrc && entry) {
+          const item = rememberedToSearchItem(entry);
+          setSource(lastSrc);
+          setQuery(entry.title || (lastSrc === "bahamut" ? ctx.taiwan_title || title : title));
+          setSearchResults([item]);
+          void loadEpisodes(item, { fromRemembered: true });
+        }
+      })
+      .catch(() => {
+        // Fallback to raw title if context lookup fails.
+      });
+
     return () => {
       active = false;
     };
-  }, [loadExistingSubs]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !downloading) onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [downloading, onClose]);
+  }, [bgmId, folderName, loadEpisodes, loadExistingSubs, seasonName, title]);
 
   const switchSource = (next: DanmakuSource) => {
     if (next === source || downloading) return;
@@ -204,63 +225,65 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
     setSelectedEpisodeId(null);
     setError(null);
     setWarning(null);
-    setResult(null);
-  };
+    setUsedRemembered(false);
 
-  const loadEpisodes = async (item: SearchResultItem) => {
-    setSelectedWork(item);
-    setEpisodesLoading(true);
-    setError(null);
-    setResult(null);
-    try {
-      const params = new URLSearchParams({
-        source: item.source,
-        id: item.id,
-        rel_path: episode.rel_path,
-      });
-      const data = await customFetch<EpisodesResponse>(`/custom/danmaku/episodes?${params.toString()}`);
-      setEpisodes(data.episodes);
-      setMatchedEpisodeId(data.matched_episode_id);
-      setEpisodeHint(data.episode_hint);
-      setSelectedEpisodeId(data.matched_episode_id ?? data.episodes[0]?.episode_id ?? null);
-      if (data.warning) setWarning(data.warning);
-    } catch (err) {
-      setEpisodes([]);
-      setSelectedEpisodeId(null);
-      setError(err instanceof Error ? err.message : "取得劇集清單失敗");
-    } finally {
-      setEpisodesLoading(false);
+    const rememberedEntry = context?.remembered?.sources?.[next];
+    if (rememberedEntry) {
+      const item = rememberedToSearchItem(rememberedEntry);
+      setQuery(rememberedEntry.title || (next === "bahamut" ? context?.taiwan_title || title : title));
+      setSearchResults([item]);
+      void loadEpisodes(item, { fromRemembered: true });
+      return;
+    }
+
+    if (next === "bahamut") {
+      setQuery(context?.taiwan_title || title);
+    } else {
+      setQuery(title);
     }
   };
 
-  const handleSearch = async (event?: React.FormEvent) => {
-    event?.preventDefault();
-    const trimmed = query.trim();
+  const runSearch = async (searchText: string, includeFallbackQueries: boolean) => {
+    const trimmed = searchText.trim();
     if (!trimmed || busy) return;
     setSearching(true);
     setSearchAttempted(true);
     setError(null);
     setWarning(null);
-    setResult(null);
     setSelectedWork(null);
     setEpisodes([]);
     setSelectedEpisodeId(null);
+    setUsedRemembered(false);
     try {
+      const payload: Record<string, unknown> = { source, query: trimmed };
+      if (source === "bahamut" && includeFallbackQueries && context?.candidates?.length) {
+        payload.fallback_queries = context.candidates.map((c) => c.query).slice(0, 8);
+      }
       const data = await customFetch<SearchResponse>("/custom/danmaku/search", {
         method: "POST",
-        body: JSON.stringify({ source, query: trimmed }),
+        body: JSON.stringify(payload),
       });
+      if (!mountedRef.current) return;
       setSearchResults(data.items);
       if (data.warning) setWarning(data.warning);
       if (data.items.length === 1 && data.items[0].direct) {
         await loadEpisodes(data.items[0]);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setSearchResults([]);
       setError(err instanceof Error ? err.message : "搜尋彈幕來源失敗");
     } finally {
-      setSearching(false);
+      if (mountedRef.current) setSearching(false);
     }
+  };
+
+  const handleSearch = (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const isPrefilled =
+      source === "bahamut" &&
+      query.trim().toLowerCase() === (context?.taiwan_title || title).trim().toLowerCase();
+    void runSearch(query, isPrefilled);
   };
 
   const selectedEpisodeObj = useMemo(
@@ -268,16 +291,12 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
     [episodes, selectedEpisodeId]
   );
 
-  const canDownload =
-    !busy &&
-    !!selectedEpisodeId &&
-    (!needsMergeTarget || (existingSubs.length > 0 && !!mergeTargetSub));
+  const canDownload = !busy && !!selectedEpisodeId;
 
   const handleDownload = async () => {
     if (!canDownload || !selectedEpisodeId) return;
     setDownloading(true);
     setError(null);
-    setResult(null);
     try {
       const payload: Record<string, unknown> = {
         rel_path: episode.rel_path,
@@ -292,33 +311,42 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
         max_density: maxDensity,
         time_offset_sec: timeOffsetSec,
       };
-      if (needsMergeTarget) {
+      if (needsMergeTarget && existingSubs.length > 0 && mergeTargetSub) {
         payload.merge_target_sub = mergeTargetSub;
       }
+      if (bgmId) payload.bgm_id = bgmId;
+      if (seasonName) payload.season = seasonName;
+      if (folderName) payload.folder_name = folderName;
+      if (selectedWork) {
+        payload.work_id = selectedWork.id;
+        payload.work_title = selectedWork.title;
+        payload.work_cover = selectedWork.cover;
+        payload.work_subtitle = selectedWork.subtitle;
+        payload.work_episode_count = selectedWork.episode_count;
+      }
+
       const res = await customFetch<DownloadResponse>("/custom/danmaku/download", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      setResult(res);
-      if (res.warning) setWarning(res.warning);
+      if (!mountedRef.current) return;
+      onSuccess?.(buildDownloadSummary(res));
+      onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : "彈幕下載失敗");
     } finally {
-      setDownloading(false);
+      if (mountedRef.current) setDownloading(false);
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-4"
-      onClick={() => !downloading && onClose()}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-4">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="danmaku-dialog-title"
         className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border border-border bg-surface p-5 text-paper shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -332,6 +360,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
             </p>
           </div>
           <button
+            type="button"
             aria-label="關閉彈幕視窗"
             disabled={downloading}
             onClick={onClose}
@@ -364,16 +393,24 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
               巴哈姆特動畫瘋
             </button>
           </div>
-          {source === "bilibili" && (
-            <span className="text-[11px] text-muted">
-              {hasBilibiliCookie
-                ? "已套用自訂 Bilibili Cookie"
-                : "未設定 Cookie（如遇 -412 風控可直接貼上 ep/ss/BV 連結）"}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {usedRemembered && (
+              <span className="inline-flex items-center gap-1 rounded border border-vermillion/40 bg-vermillion/10 px-2 py-0.5 text-[11px] text-vermillion">
+                <BookmarkCheck size={12} />
+                已載入上次對應作品
+              </span>
+            )}
+            {source === "bilibili" && (
+              <span className="text-[11px] text-muted">
+                {hasBilibiliCookie
+                  ? "已套用自訂 Bilibili Cookie"
+                  : "未設定 Cookie（如遇 -412 風控可直接貼上 ep/ss/BV 連結）"}
+              </span>
+            )}
+          </div>
         </div>
 
-        <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => void handleSearch(e)}>
+        <form className="mt-3 flex flex-wrap gap-2" onSubmit={handleSearch}>
           <input
             aria-label="彈幕搜尋關鍵字或連結"
             value={query}
@@ -382,7 +419,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
             placeholder={
               source === "bilibili"
                 ? "輸入關鍵字，或貼上 ep12345 / ss12345 / BV... / 連結"
-                : "輸入關鍵字，或貼上動畫瘋連結 / sn 編號"
+                : "輸入台灣譯名／關鍵字，或貼上動畫瘋連結 / sn 編號"
             }
             className={`${control} min-w-56 flex-1`}
           />
@@ -391,6 +428,28 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
             搜尋
           </button>
         </form>
+
+        {source === "bahamut" && context?.candidates && context.candidates.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted">候選譯名：</span>
+            {context.candidates.map((cand) => (
+              <button
+                key={`${cand.source}:${cand.query}`}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setQuery(cand.query);
+                  void runSearch(cand.query, false);
+                }}
+                title={`來源：${cand.label}`}
+                className="rounded-full border border-border bg-ink/40 px-2.5 py-0.5 text-[11px] text-paper transition-colors hover:border-vermillion hover:text-vermillion"
+              >
+                {cand.query}
+                <span className="ml-1 text-[10px] text-muted">({cand.label})</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="mt-3 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {error && (
@@ -455,7 +514,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
 
           {searchAttempted && !searching && searchResults.length === 0 && !error && (
             <p className="text-xs text-muted">
-              未找到相符結果，可嘗試簡化關鍵字或直接貼上番劇連結／ID。
+              未找到相符結果，可點擊上方候選譯名、簡化關鍵字，或直接貼上番劇連結／ID。
             </p>
           )}
 
@@ -531,7 +590,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
                   {
                     value: "merged" as const,
                     title: "額外合併字幕 .danmaku-merged.ass",
-                    desc: "推薦內建 mpv，保留原字幕不覆寫",
+                    desc: "支援外掛 .ass 與 MKV 內封中文軌",
                   },
                   {
                     value: "both" as const,
@@ -569,7 +628,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
               <div className="mt-3 border-t border-border pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="danmaku-merge-sub" className="text-xs text-muted">
-                    選擇要合併的原對話字幕（.ass）：
+                    合併來源字幕：
                   </label>
                   <button
                     type="button"
@@ -578,7 +637,7 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
                     className={btnGhost}
                   >
                     <RefreshCw size={12} className={subsLoading ? "animate-spin" : ""} />
-                    重新掃描同目錄字幕
+                    重新掃描字幕
                   </button>
                 </div>
                 {existingSubs.length > 0 ? (
@@ -602,9 +661,19 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
                       <span className="font-mono text-paper">{videoStem}.danmaku-merged.ass</span>。
                     </p>
                   </>
+                ) : isMkv && embeddedBestTrack ? (
+                  <p className="mt-2 rounded-md border border-vermillion/35 bg-vermillion/10 p-2 text-xs text-paper">
+                    已偵測到 MKV 內封中文字幕（軌 #{embeddedBestTrack.index} ·{" "}
+                    {embeddedBestTrack.label || embeddedBestTrack.codec}），將自動抽取並與彈幕非破壞性合併為{" "}
+                    <span className="font-mono text-vermillion">{videoStem}.danmaku-merged.ass</span>
+                    ，不改動原影片。
+                  </p>
                 ) : (
-                  <p className="mt-2 text-xs text-vermillion">
-                    同目錄找不到可合併的原 .ass 對話字幕，請先下載字幕或切換為「獨立彈幕檔」。
+                  <p className="mt-2 text-xs text-muted">
+                    未找到外掛 .ass 字幕
+                    {embeddedReason ? `（${embeddedReason}）` : ""}
+                    ，若繼續將自動退回產生獨立彈幕檔{" "}
+                    <span className="font-mono text-paper">{videoStem}.danmaku.ass</span>。
                   </p>
                 )}
               </div>
@@ -743,32 +812,11 @@ export function DanmakuDialog({ episode, title, label, onClose }: DanmakuDialogP
               </div>
             )}
           </div>
-
-          {result && (
-            <div
-              role="status"
-              className="rounded-lg border border-vermillion/40 bg-vermillion/10 p-3 text-xs text-paper"
-            >
-              <div className="flex items-center gap-1.5 font-medium text-vermillion">
-                <CheckCircle2 size={14} />
-                彈幕產生成功（抓取 {result.total_fetched} 條，寫入 {result.rendered_count} 條）
-              </div>
-              <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-paper/90">
-                {result.files.map((f) => (
-                  <li key={`${f.kind}:${f.filename}`} className="break-all">
-                    • {f.filename}
-                    {f.merged_from ? `（非破壞性合併自 ${f.merged_from}，原檔未變動）` : ""}
-                    {f.play_res ? ` [${f.play_res}]` : ""}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <p className="text-[11px] text-muted">
-            輸出編碼：UTF-8 BOM（相容 PotPlayer / 內建 mpv）
+            UTF-8 BOM · PotPlayer 播放 MKV 合併字幕請開啟「優先載入外部字幕」
           </p>
           <div className="flex gap-2">
             <button type="button" disabled={downloading} onClick={onClose} className={btnGhost}>

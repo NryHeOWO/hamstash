@@ -22,7 +22,7 @@ import CoverPickerDialog from "./CoverPickerDialog";
 import EntryPickerDialog, { type EntryPickerRequest } from "./EntryPickerDialog";
 import ImagePickerDialog from "./ImagePickerDialog";
 import SubtitleDialog from "./SubtitleDialog";
-import { useLibrarySettings } from "./settings"; // [custom]
+import BatchDanmakuDialog from "../../custom/components/BatchDanmakuDialog"; // [custom]
 import DanmakuDialog from "../../custom/components/DanmakuDialog"; // [custom]
 import ThemesDrawer from "../../custom/components/ThemesDrawer"; // [custom]
 import { saveLibraryDetailSession } from "./session";
@@ -67,9 +67,10 @@ export default function LibraryDetailView({
   const [relatedError, setRelatedError] = useState<string | null>(null);
   const [manageMode, setManageMode] = useState(false);
   const [subtitleTarget, setSubtitleTarget] = useState<{ label: string; title: string; episodes: Episode[]; bgmId: number | null } | null>(null);
-  const settings = useLibrarySettings(); // [custom]
   const [themesOpen, setThemesOpen] = useState(false); // [custom]
-  const [danmakuTarget, setDanmakuTarget] = useState<{ episode: Episode; title: string; label: string } | null>(null); // [custom]
+  const [batchDanmakuOpen, setBatchDanmakuOpen] = useState(false); // [custom]
+  const [danmakuNotice, setDanmakuNotice] = useState<string | null>(null); // [custom]
+  const [danmakuTarget, setDanmakuTarget] = useState<{ episode: Episode; title: string; label: string; seasonName: string; bgmId: number | null } | null>(null); // [custom]
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -98,6 +99,12 @@ export default function LibraryDetailView({
   useEffect(() => {
     loadStandalones();
   }, [anime.folder_name]);
+
+  useEffect(() => { // [custom]
+    if (!danmakuNotice) return;
+    const timer = window.setTimeout(() => setDanmakuNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [danmakuNotice]);
 
   const addedRelPaths = useMemo(() => new Set(standalones.map((item) => item.rel_path)), [standalones]);
 
@@ -270,6 +277,15 @@ export default function LibraryDetailView({
                 className="flex items-center gap-1.5 rounded-md border border-border bg-ink/60 px-3 py-1.5 font-mono text-xs text-muted backdrop-blur transition-colors hover:border-vermillion hover:text-vermillion"
               >
                 <Music size={14} /> OP/ED
+              </button>
+            )} {/* [custom] */}
+            {!showRelated && sortedSeasons.length > 0 && (
+              <button
+                onClick={() => setBatchDanmakuOpen(true)}
+                title="批量抓取本季彈幕並產生 ASS"
+                className="flex items-center gap-1.5 rounded-md border border-border bg-ink/60 px-3 py-1.5 font-mono text-xs text-muted backdrop-blur transition-colors hover:border-vermillion hover:text-vermillion"
+              >
+                <MessageSquareText size={14} /> 批量彈幕
               </button>
             )} {/* [custom] */}
             {!showRelated && (
@@ -498,6 +514,8 @@ export default function LibraryDetailView({
                                   episode: ep,
                                   title: detail?.season_owners?.[seasonName]?.name || anime.display_title || anime.folder_name,
                                   label: `${seasonName} · ${label ?? ep.filename}`,
+                                  seasonName,
+                                  bgmId: detail?.season_owners?.[seasonName]?.bgm_id ?? anime.bgm_id,
                                 })
                               }
                               className={btnGhost}
@@ -550,6 +568,8 @@ export default function LibraryDetailView({
                                   episode: ep,
                                   title: detail?.season_owners?.[seasonName]?.name || anime.display_title || anime.folder_name,
                                   label: `${seasonName} · ${label ?? ep.filename}`,
+                                  seasonName,
+                                  bgmId: detail?.season_owners?.[seasonName]?.bgm_id ?? anime.bgm_id,
                                 })
                               }
                               title="抓取 Bilibili / 巴哈姆特彈幕並產生 ASS"
@@ -579,13 +599,40 @@ export default function LibraryDetailView({
       </div>
 
       {subtitleTarget && <SubtitleDialog {...subtitleTarget} onClose={() => setSubtitleTarget(null)} />}
+      {danmakuNotice && ( // [custom]
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 flex max-w-md items-center gap-3 rounded-lg border border-vermillion/50 bg-surface px-4 py-2.5 text-xs text-paper shadow-2xl"
+        >
+          <CheckCircle2 size={15} className="shrink-0 text-vermillion" />
+          <span className="min-w-0 flex-1 break-words">{danmakuNotice}</span>
+          <button
+            type="button"
+            aria-label="關閉提示"
+            onClick={() => setDanmakuNotice(null)}
+            className="text-muted hover:text-paper"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {themesOpen && ( // [custom]
         <ThemesDrawer
           folderName={anime.folder_name}
           displayTitle={anime.display_title || anime.folder_name}
           bgmId={anime.bgm_id}
-          settings={settings}
           onClose={() => setThemesOpen(false)}
+        />
+      )}
+      {batchDanmakuOpen && ( // [custom]
+        <BatchDanmakuDialog
+          folderName={anime.folder_name}
+          displayTitle={anime.display_title || anime.folder_name}
+          animeBgmId={anime.bgm_id}
+          seasons={sortedSeasons}
+          seasonOwners={detail?.season_owners}
+          onSuccess={(msg) => setDanmakuNotice(msg)}
+          onClose={() => setBatchDanmakuOpen(false)}
         />
       )}
       {danmakuTarget && ( // [custom]
@@ -593,6 +640,10 @@ export default function LibraryDetailView({
           episode={danmakuTarget.episode}
           title={danmakuTarget.title}
           label={danmakuTarget.label}
+          folderName={anime.folder_name}
+          seasonName={danmakuTarget.seasonName}
+          bgmId={danmakuTarget.bgmId}
+          onSuccess={(msg) => setDanmakuNotice(msg)}
           onClose={() => setDanmakuTarget(null)}
         />
       )}

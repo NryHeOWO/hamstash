@@ -25,12 +25,18 @@
   - 新增 Bilibili（Protobuf `seg.so` 純 Python 解碼並自動回退 XML）與巴哈姆特動畫瘋彈幕抓取服務，以及標準 `.ass` 排版生成器（防重疊軌道、時間偏移、密度上限、UTF-8 BOM 原子寫入）。
   - 新增**非破壞性**對話字幕合併功能：自動偵測原字幕編碼與 `PlayRes`，保留原對話字幕完全不動，另存為 `{video_stem}.danmaku-merged.ass`（對話層 `Layer >= 10` 置頂、彈幕層 `Layer 0` 置底）。
   - 新增 `POST /custom/danmaku/search`、`GET /custom/danmaku/episodes`、`GET /custom/danmaku/existing-subs`、`POST /custom/danmaku/download` 與 `DanmakuDialog`，於影視庫詳情分集列新增「抓取彈幕」按鈕。
-- **AnimeThemes.moe 一鍵 OP/ED 下載**：
-  - 新增 AnimeThemes REST API 客戶端（沿用 `id_mapping_cache` / `arm_client` 經 MAL → AniList → AniDB → 標題降級查詢，含 10 分鐘 TTL 快取）與下載器（嚴格路徑限制於 `<library_root>/<folder_name>/Themes/`、HTTPS SSRF 白名單 `v/a.animethemes.moe`、Windows 檔名淨化與 `.part` 原子寫入）。
-  - 新增 `GET /custom/animethemes/lookup`、`GET/DELETE /custom/animethemes/local`、`POST /custom/animethemes/download` 與 `ThemesDrawer`（於影視庫詳情頂部工具列新增 `OP/ED` 按鈕，本地播放直接呼叫播放器而不觸發 `postWatch`）。
-  - 媒體庫掃描與觀看標記跳過 `Themes/` 子目錄，確保 OP/ED 不計入分集數與觀看紀錄。
+- **AnimeThemes.moe OP/ED 歌名與歌手查詢（純顯示精簡版）**：
+  - 保留唯讀 `GET /custom/animethemes/lookup` 與 `animethemes_client.py`（沿用 `id_mapping_cache` / `arm_client` 經 MAL → AniList → AniDB → 標題降級查詢，含 10 分鐘 TTL 快取），僅整理 `label`（OP1/ED1）、`song_title`、`artists` 與 `episodes`。
+  - 移除影音下載器（`animethemes_downloader.py`）、本地下載／播放／刪除端點，並還原 `server/routers/library.py` 的 `Themes/` 跳過接點以進一步縮小上游差異。
+  - 精簡 `ThemesDrawer` 為純 OP/ED 分組清單，每列提供一鍵複製「歌名 - 歌手名」按鈕，且不因背景遮罩拖曳誤關。
 
 ### 修復
+- **彈幕搜尋、記憶對應、批量下載與 MKV 內封字幕合併**（`server/custom/`、`client/src/custom/`）：
+  - 新增 `danmaku_titles.py`，以 `TMDB (zh-TW)` → `Bangumi infobox 別名（台灣／繁體優先）` → `簡轉繁` 順序解析台灣正式譯名（附記憶體快取與副標題精簡關鍵字，保留 `Re:` 等短前綴），於 `DanmakuDialog` 巴哈分頁自動預填並提供一鍵候選譯名標籤。
+  - 新增 `danmaku_mappings.py`（獨立 `danmaku_mappings.json` 原子讀寫），依番劇 `bgm_id + season` 記憶上次選用的 B 站／巴哈作品，開啟同番其他集或批量視窗時自動帶出。
+  - 新增 `GET /custom/danmaku/context`、`POST /custom/danmaku/batch-status` 與 `BatchDanmakuDialog`（「批量彈幕」按鈕），支援 1 對 1 自動配對、跳過已有彈幕、0.75s 禮貌間隔順序下載、即時進度條、中止與失敗重試。
+  - `danmaku_ass.py` 新增 MKV 內封中文字幕（ASS/SRT）探測與自動抽取合併（優先使用 `ffmpeg`/`ffprobe`，備援 `mkvextract`/`mkvmerge`）；若工具缺失或僅含圖形字幕，自動退回獨立 `.danmaku.ass` 並明確提示。
+  - 移除 `DanmakuDialog` 與 `BatchDanmakuDialog` 背景遮罩點擊關閉與拖曳誤關行為，改為僅由關閉按鈕或下載全部成功時關閉並顯示提示。
 - **整理輪詢與沙盒隔離**（`qbittorrent_client.py`、`services/organize.py`、`routers/setup.py`、`routers/download_tasks.py`、`DownloadManagerPage.tsx`）：
   - 新增 `QBIT_CATEGORY` 環境變數支援（預設仍為 `anime-hub`），避免開發沙盒與正式 `HamStashServer` 共用同一 qBittorrent 時互搶任務並誤標 `hub-unknown`。
   - 首次引導完成儲存 qBittorrent 連線（`POST /setup/qbittorrent/apply`）後立即喚醒 `organize_loop()`，不必死等預設 300 秒輪詢間隔。

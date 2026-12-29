@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tempfile
 import unicodedata
-from typing import Iterable
+from typing import Any, Iterable
 
 from custom.services.danmaku_types import DanmakuItem, DanmakuOptions
 
@@ -642,3 +645,329 @@ def merge_ass_with_danmaku(
         "dialogue_encoding": encoding,
         "output_path": str(dst_path),
     }
+
+
+_MKV_EXTS = {".mkv", ".mks", ".mka"}
+_TEXT_SUB_CODECS = {"ass", "ssa", "subrip", "srt", "s_text/ass", "s_text/ssa", "s_text/utf8"}
+_ASS_SUB_CODECS = {"ass", "ssa", "s_text/ass", "s_text/ssa"}
+_BITMAP_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "s_hdmv/pgs", "s_vobsub"}
+_ZH_LANG_CODES = {
+    "chi", "zho", "zh", "cmn", "yue", "chs", "cht",
+    "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant",
+}
+_NON_ZH_LANG_CODES = {
+    "eng", "en", "jpn", "ja", "kor", "ko", "fre", "fra", "ger", "deu",
+    "spa", "rus", "ara", "ita", "por", "tha", "vie", "ind", "msa",
+}
+_ZH_TITLE_RE = re.compile(
+    r"(简|簡|繁|中|双语|雙語|jpsc|jptc|\bchs\b|\bcht\b|\bsc\b|\btc\b|\bzh\b|chinese|\bgb\b|\bbig5\b)",
+    re.I,
+)
+_NON_ZH_TITLE_RE = re.compile(
+    r"(\benglish\b|\beng\b|\bjapanese\b|\bjpn\b|\bkorean\b|\bkor\b|\bfrench\b|\bspanish\b|\bgerman\b|\brussian\b)",
+    re.I,
+)
+_SIGNS_ONLY_RE = re.compile(r"(signs|songs|特效|歌詞|歌词)", re.I)
+_DIALOGUE_TITLE_RE = re.compile(r"(dialogue|対話|對話|对话|sub|字幕|简|簡|繁|中|chs|cht)", re.I)
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+)
+_HTML_TAG_RE = re.compile(r"</?(?:i|b|u|s|font)(?:\s[^>]*)?>", re.I)
+
+
+def detect_mkv_sub_tools() -> dict[str, str | None]:
+    """Detect available CLI tools for probing and extracting embedded MKV subtitles."""
+    ffprobe = shutil.which("ffprobe")
+    ffmpeg = shutil.which("ffmpeg")
+    mkvmerge = shutil.which("mkvmerge")
+    mkvextract = shutil.which("mkvextract")
+    if ffprobe and ffmpeg:
+        tool: str | None = "ffmpeg"
+    elif mkvmerge and mkvextract:
+        tool = "mkvtoolnix"
+    else:
+        tool = None
+    return {
+        "tool": tool,
+        "ffprobe": ffprobe,
+        "ffmpeg": ffmpeg,
+        "mkvmerge": mkvmerge,
+        "mkvextract": mkvextract,
+    }
+
+
+def _srt_ts_to_ass(h: str, m: str, s: str, ms: str) -> str:
+    ms_padded = ms.ljust(3, "0")[:3]
+    total_cs = (int(h) * 3600 + int(m) * 60 + int(s)) * 100 + round(int(ms_padded) / 10)
+    hours, rem = divmod(total_cs, 360000)
+    minutes, rem = divmod(rem, 6000)
+    secs, centis = divmod(rem, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def srt_to_ass_text(srt_text: str) -> str:
+    """Convert SubRip (.srt) text to a minimal 1920x1080 ASS subtitle document."""
+    blocks = re.split(r"\r?\n\s*\r?\n", srt_text.lstrip("\ufeff").strip())
+    events: list[str] = []
+    for block in blocks:
+        lines = [line.rstrip("\r") for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        time_idx = -1
+        match = None
+        for idx, line in enumerate(lines):
+            if m := _SRT_TIME_RE.search(line):
+                time_idx = idx
+                match = m
+                break
+        if match is None:
+            continue
+        start = _srt_ts_to_ass(*match.groups()[:4])
+        end = _srt_ts_to_ass(*match.groups()[4:])
+        body_lines = lines[time_idx + 1 :]
+        if not body_lines:
+            continue
+        cleaned_lines = [
+            _HTML_TAG_RE.sub("", line).strip()
+            for line in body_lines
+        ]
+        text = r"\N".join(line for line in cleaned_lines if line)
+        if not text:
+            continue
+        events.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
+
+    header = [
+        "[Script Info]",
+        "Title: Extracted SRT",
+        "ScriptType: v4.00+",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: " + ", ".join(DEFAULT_STYLES_FORMAT),
+        "Style: Default,Microsoft YaHei,54,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,30,30,36,1",
+        "",
+        "[Events]",
+        "Format: " + ", ".join(DEFAULT_EVENTS_FORMAT),
+        *events,
+        "",
+    ]
+    return "\n".join(header)
+
+
+def _format_track_label(track: dict[str, Any]) -> str:
+    parts: list[str] = []
+    title = str(track.get("title") or "").strip()
+    lang = str(track.get("language") or "").strip()
+    codec = str(track.get("codec") or "").strip().upper()
+    if title:
+        parts.append(title)
+    if lang:
+        parts.append(lang)
+    if codec:
+        parts.append(codec)
+    return " · ".join(parts) or f"Track #{track.get('index')}"
+
+
+def pick_best_chinese_sub_track(tracks: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """Select the best embedded Chinese text subtitle track from probed metadata."""
+    if not tracks:
+        return (None, "MKV 內無內封字幕軌道")
+
+    best: dict[str, Any] | None = None
+    best_score = -1
+    saw_bitmap = False
+    saw_text = False
+
+    for track in tracks:
+        codec = str(track.get("codec") or "").strip().lower()
+        if codec in _BITMAP_SUB_CODECS:
+            saw_bitmap = True
+            continue
+        if codec not in _TEXT_SUB_CODECS:
+            continue
+        saw_text = True
+
+        lang = str(track.get("language") or "").strip().lower()
+        title = str(track.get("title") or "").strip()
+        is_default = bool(track.get("default"))
+        is_forced = bool(track.get("forced"))
+
+        has_zh_lang = lang in _ZH_LANG_CODES
+        has_zh_title = bool(_ZH_TITLE_RE.search(title))
+        has_non_zh_lang = lang in _NON_ZH_LANG_CODES
+        has_non_zh_title = bool(_NON_ZH_TITLE_RE.search(title)) and not has_zh_title
+
+        if has_zh_lang or has_zh_title:
+            score = 100
+        elif has_non_zh_lang or has_non_zh_title:
+            continue
+        elif lang in ("", "und"):
+            score = 50
+        else:
+            continue
+
+        if is_default:
+            score += 20
+        if is_forced or (_SIGNS_ONLY_RE.search(title) and not _DIALOGUE_TITLE_RE.search(title)):
+            score -= 25
+        if codec in _ASS_SUB_CODECS:
+            score += 15
+
+        if score > best_score:
+            best_score = score
+            enriched = dict(track)
+            enriched["label"] = _format_track_label(enriched)
+            best = enriched
+
+    if best is not None and best_score > 0:
+        return (best, None)
+    if saw_bitmap and not saw_text:
+        return (None, "MKV 僅含圖形字幕（PGS/VobSub），無法合併至文字 ASS")
+    if saw_bitmap:
+        return (None, "MKV 僅偵測到非中文文字字幕或圖形字幕，無法自動合併")
+    return (None, "MKV 未偵測到可用的中文文字字幕軌道（ASS/SRT）")
+
+
+def _subprocess_kwargs(timeout: int = 15) -> dict[str, Any]:
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    return {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "timeout": timeout,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "creationflags": creationflags,
+    }
+
+
+def probe_embedded_subtitles(video_path: Path) -> dict[str, Any]:
+    """Probe embedded subtitle tracks in an MKV container using ffprobe or mkvmerge."""
+    if video_path.suffix.lower() not in _MKV_EXTS:
+        return {"tool": None, "tracks": [], "best_track": None, "reason": "非 MKV 封裝格式，不支援內封字幕抽取"}
+
+    tools = detect_mkv_sub_tools()
+    tool = tools["tool"]
+    if tool is None:
+        return {
+            "tool": None,
+            "tracks": [],
+            "best_track": None,
+            "reason": "本機未安裝 ffmpeg/ffprobe 或 mkvextract/mkvmerge，無法自動抽取 MKV 內封字幕",
+        }
+
+    tracks: list[dict[str, Any]] = []
+    try:
+        if tool == "ffmpeg":
+            res = subprocess.run(
+                [
+                    str(tools["ffprobe"]),
+                    "-v", "error",
+                    "-select_streams", "s",
+                    "-show_entries", "stream=index,codec_name:stream_disposition=default,forced:stream_tags=language,title",
+                    "-of", "json",
+                    str(video_path),
+                ],
+                **_subprocess_kwargs(15),
+            )
+            if res.returncode != 0:
+                return {"tool": tool, "tracks": [], "best_track": None, "reason": "ffprobe 讀取字幕軌失敗"}
+            payload = json.loads(res.stdout or "{}")
+            for stream in payload.get("streams") or []:
+                if not isinstance(stream, dict):
+                    continue
+                tags = stream.get("tags") or {}
+                disp = stream.get("disposition") or {}
+                tracks.append(
+                    {
+                        "index": int(stream.get("index", 0)),
+                        "codec": str(stream.get("codec_name") or "").lower(),
+                        "language": str(tags.get("language") or "").lower(),
+                        "title": str(tags.get("title") or ""),
+                        "default": bool(disp.get("default")),
+                        "forced": bool(disp.get("forced")),
+                    }
+                )
+        else:
+            res = subprocess.run(
+                [str(tools["mkvmerge"]), "-J", str(video_path)],
+                **_subprocess_kwargs(15),
+            )
+            if res.returncode != 0:
+                return {"tool": tool, "tracks": [], "best_track": None, "reason": "mkvmerge 讀取字幕軌失敗"}
+            payload = json.loads(res.stdout or "{}")
+            for tr in payload.get("tracks") or []:
+                if not isinstance(tr, dict) or tr.get("type") != "subtitles":
+                    continue
+                props = tr.get("properties") or {}
+                tracks.append(
+                    {
+                        "index": int(tr.get("id", 0)),
+                        "codec": str(props.get("codec_id") or "").lower(),
+                        "language": str(props.get("language_ietf") or props.get("language") or "").lower(),
+                        "title": str(props.get("track_name") or ""),
+                        "default": bool(props.get("default_track")),
+                        "forced": bool(props.get("forced_track")),
+                    }
+                )
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return {"tool": tool, "tracks": [], "best_track": None, "reason": "讀取 MKV 內封字幕軌時發生錯誤"}
+
+    best, reason = pick_best_chinese_sub_track(tracks)
+    return {"tool": tool, "tracks": tracks, "best_track": best, "reason": reason}
+
+
+def extract_embedded_chinese_ass(video_path: Path, dest_dir: Path) -> tuple[Path, dict[str, Any]]:
+    """Extract the best embedded Chinese text subtitle track as a temp .ass file without touching video_path."""
+    probe = probe_embedded_subtitles(video_path)
+    tool = probe["tool"]
+    best = probe["best_track"]
+    if not tool or not best:
+        raise RuntimeError(probe.get("reason") or "無法抽取 MKV 內封字幕")
+
+    tools = detect_mkv_sub_tools()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_ass = dest_dir / "extracted.ass"
+    codec = str(best.get("codec") or "").lower()
+    idx = int(best["index"])
+
+    if tool == "ffmpeg":
+        sub_codec = "copy" if codec in _ASS_SUB_CODECS else "ass"
+        res = subprocess.run(
+            [
+                str(tools["ffmpeg"]),
+                "-v", "error",
+                "-y",
+                "-i", str(video_path),
+                "-map", f"0:{idx}",
+                "-c:s", sub_codec,
+                str(out_ass),
+            ],
+            **_subprocess_kwargs(45),
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"ffmpeg 抽取字幕失敗：{(res.stderr or '').strip()[:160] or '未知錯誤'}")
+    else:
+        is_ass = codec in _ASS_SUB_CODECS
+        raw_out = out_ass if is_ass else dest_dir / "extracted.srt"
+        res = subprocess.run(
+            [
+                str(tools["mkvextract"]),
+                "tracks",
+                str(video_path),
+                f"{idx}:{raw_out}",
+            ],
+            **_subprocess_kwargs(45),
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"mkvextract 抽取字幕失敗：{(res.stderr or '').strip()[:160] or '未知錯誤'}")
+        if not is_ass:
+            if not raw_out.is_file() or raw_out.stat().st_size == 0:
+                raise RuntimeError("mkvextract 抽取結果為空")
+            srt_text, _ = decode_ass_bytes(raw_out.read_bytes())
+            write_ass_atomic(out_ass, srt_to_ass_text(srt_text))
+
+    if not out_ass.is_file() or out_ass.stat().st_size == 0:
+        raise RuntimeError("抽取的 MKV 內封字幕檔案為空")
+    return out_ass, best

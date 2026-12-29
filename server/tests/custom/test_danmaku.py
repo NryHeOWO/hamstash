@@ -18,15 +18,24 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from custom.routers.danmaku import (
+    DanmakuBatchStatusRequest,
     DanmakuDownloadRequest,
     DanmakuSearchRequest,
+    batch_danmaku_status,
     download_danmaku,
+    get_danmaku_context,
     list_danmaku_episodes,
     list_existing_subs,
     router as danmaku_router,
     search_danmaku,
 )
-from custom.services import danmaku_ass, danmaku_bahamut, danmaku_bilibili
+from custom.services import (
+    danmaku_ass,
+    danmaku_bahamut,
+    danmaku_bilibili,
+    danmaku_mappings,
+    danmaku_titles,
+)
 from custom.services.danmaku_types import DanmakuError, DanmakuItem, DanmakuOptions
 from database import Base
 import models
@@ -744,6 +753,8 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
         paths = set(app.openapi()["paths"].keys())
         self.assertTrue(
             {
+                "/custom/danmaku/context",
+                "/custom/danmaku/batch-status",
                 "/custom/danmaku/search",
                 "/custom/danmaku/episodes",
                 "/custom/danmaku/existing-subs",
@@ -752,7 +763,7 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
         )
 
     def test_existing_subs_filters_danmaku_and_rejects_traversal(self) -> None:
-        res = list_existing_subs(rel_path=self.rel_path, db=self.db)
+        res = asyncio.run(list_existing_subs(rel_path=self.rel_path, db=self.db))
         filenames = [item["filename"] for item in res["items"]]
         self.assertEqual(filenames, ["Frieren - S01E03.chs.ass", "other.ass"])
         self.assertTrue(res["items"][0]["matches_video"])
@@ -761,7 +772,7 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
         for bad_path in ("../outside.mkv", "Frieren/../../escape.mkv", str(self.video)):
             with self.subTest(bad_path=bad_path):
                 with self.assertRaises(HTTPException) as ctx:
-                    list_existing_subs(rel_path=bad_path, db=self.db)
+                    asyncio.run(list_existing_subs(rel_path=bad_path, db=self.db))
                 self.assertIn(ctx.exception.status_code, (400, 403, 404))
 
     def test_download_rejects_path_traversal_and_long_filename(self) -> None:
@@ -854,6 +865,253 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
             s_res = asyncio.run(search_danmaku(DanmakuSearchRequest(source="bahamut", query="Test")))
         self.assertEqual(s_res["source"], "bahamut")
         self.assertEqual(len(s_res["items"]), 1)
+
+    def test_download_persists_mapping_and_context_returns_it(self) -> None:
+        danmaku_titles.clear_cache()
+        mock_items = [DanmakuItem(2.0, 1, 25, 0xFFFFFF, "記憶測試")]
+        with mock.patch("custom.services.danmaku_bahamut.fetch_bahamut_danmaku", new=mock.AsyncMock(return_value=mock_items)):
+            req = DanmakuDownloadRequest(
+                rel_path=self.rel_path,
+                source="bahamut",
+                episode_id="51705",
+                mode="standalone",
+                bgm_id=400602,
+                season="Season 1",
+                folder_name="Frieren",
+                work_id="ref:114196",
+                work_title="葬送的芙莉蓮",
+                work_episode_count=28,
+            )
+            asyncio.run(download_danmaku(req, db=self.db))
+
+        with (
+            mock.patch.object(danmaku_titles, "_resolve_tmdb_target", new=mock.AsyncMock(return_value=None)),
+            mock.patch.object(danmaku_titles.bangumi_client, "get_subject_detail", new=mock.AsyncMock(return_value={})),
+        ):
+            ctx = asyncio.run(
+                get_danmaku_context(
+                    folder_name="Frieren",
+                    season="Season 1",
+                    bgm_id=400602,
+                    title="葬送的芙莉莲",
+                    db=self.db,
+                )
+            )
+        self.assertIsNotNone(ctx["remembered"])
+        self.assertEqual(ctx["remembered"]["last_source"], "bahamut")
+        self.assertEqual(ctx["remembered"]["sources"]["bahamut"]["work_id"], "ref:114196")
+        self.assertEqual(ctx["remembered"]["sources"]["bahamut"]["title"], "葬送的芙莉蓮")
+
+    def test_batch_status_endpoint(self) -> None:
+        ep4 = self.season_dir / "Frieren - S01E04.mp4"
+        ep4.write_bytes(b"mp4")
+        with mock.patch("custom.services.danmaku_ass.detect_mkv_sub_tools", return_value={"tool": "ffmpeg", "ffprobe": "ffprobe", "ffmpeg": "ffmpeg", "mkvmerge": None, "mkvextract": None}):
+            res = batch_danmaku_status(
+                DanmakuBatchStatusRequest(rel_paths=[self.rel_path, "Frieren/Season 1/Frieren - S01E04.mp4"]),
+                db=self.db,
+            )
+        self.assertEqual(res["embedded_sub_tool"], "ffmpeg")
+        self.assertEqual(len(res["items"]), 2)
+        first, second = res["items"]
+        self.assertEqual(first["episode_num"], 3.0)
+        self.assertTrue(first["has_danmaku_ass"])
+        self.assertTrue(first["has_merged_ass"])
+        self.assertEqual(first["best_merge_sub"], "Frieren - S01E03.chs.ass")
+        self.assertTrue(first["is_mkv"])
+        self.assertEqual(second["episode_num"], 4.0)
+        self.assertFalse(second["has_danmaku_ass"])
+        self.assertIsNone(second["best_merge_sub"])
+        self.assertFalse(second["is_mkv"])
+
+    def test_mkv_embedded_merge_and_graceful_fallback(self) -> None:
+        mkv_video = self.season_dir / "Frieren - S01E05.mkv"
+        mkv_bytes = b"original-mkv-bytes"
+        mkv_video.write_bytes(mkv_bytes)
+        mkv_rel = "Frieren/Season 1/Frieren - S01E05.mkv"
+        mock_items = [DanmakuItem(4.0, 1, 25, 0xFFFFFF, "內封合併彈幕")]
+
+        extracted_ass_content = (
+            "[Script Info]\nPlayResX: 1920\nPlayResY: 1080\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+            "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+            "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Microsoft YaHei,54,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,20,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,MKV 內封對白\n"
+        )
+
+        def fake_extract(video_path: Path, dest_dir: Path):
+            out = dest_dir / "extracted.ass"
+            out.write_text(extracted_ass_content, encoding="utf-8")
+            return out, {"index": 2, "codec": "ass", "language": "chi", "label": "繁中 · chi · ASS"}
+
+        with (
+            mock.patch("custom.services.danmaku_bilibili.fetch_bilibili_danmaku", new=mock.AsyncMock(return_value=mock_items)),
+            mock.patch("custom.services.danmaku_ass.extract_embedded_chinese_ass", side_effect=fake_extract),
+        ):
+            res = asyncio.run(
+                download_danmaku(
+                    DanmakuDownloadRequest(
+                        rel_path=mkv_rel,
+                        source="bilibili",
+                        episode_id="555",
+                        mode="merged",
+                    ),
+                    db=self.db,
+                )
+            )
+        self.assertFalse(res["fallback_to_standalone"])
+        self.assertEqual(res["files"][0]["kind"], "merged")
+        self.assertIn("MKV 內封軌 #2", res["files"][0]["merged_from"])
+        self.assertEqual(mkv_video.read_bytes(), mkv_bytes)
+        merged_file = self.season_dir / "Frieren - S01E05.danmaku-merged.ass"
+        merged_text = merged_file.read_text(encoding="utf-8-sig")
+        self.assertIn("MKV 內封對白", merged_text)
+        self.assertIn("內封合併彈幕", merged_text)
+
+        # Graceful fallback when tool missing / bitmap-only
+        with (
+            mock.patch("custom.services.danmaku_bilibili.fetch_bilibili_danmaku", new=mock.AsyncMock(return_value=mock_items)),
+            mock.patch("custom.services.danmaku_ass.extract_embedded_chinese_ass", side_effect=RuntimeError("本機未安裝 ffmpeg/ffprobe")),
+        ):
+            fb_res = asyncio.run(
+                download_danmaku(
+                    DanmakuDownloadRequest(
+                        rel_path=mkv_rel,
+                        source="bilibili",
+                        episode_id="555",
+                        mode="merged",
+                    ),
+                    db=self.db,
+                )
+            )
+        self.assertTrue(fb_res["fallback_to_standalone"])
+        self.assertEqual(fb_res["files"][0]["kind"], "standalone")
+        self.assertIn("本機未安裝 ffmpeg/ffprobe", fb_res["warning"])
+        self.assertTrue((self.season_dir / "Frieren - S01E05.danmaku.ass").is_file())
+
+
+class TaiwanTitleAndMkvSubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        danmaku_titles.clear_cache()
+
+    def test_strip_subtitle_preserves_short_colon_prefix(self) -> None:
+        self.assertEqual(danmaku_titles.strip_subtitle("輝夜姬想讓人告白～天才們的戀愛頭腦戰～"), "輝夜姬想讓人告白")
+        self.assertEqual(danmaku_titles.strip_subtitle("輝夜姬想讓人告白？～天才們的戀愛頭腦戰～"), "輝夜姬想讓人告白")
+        self.assertEqual(danmaku_titles.strip_subtitle("關於我轉生變成史萊姆這檔事：第二季"), "關於我轉生變成史萊姆這檔事")
+        self.assertEqual(danmaku_titles.strip_subtitle("SPY×FAMILY 間諜家家酒 - Part 2"), "SPY×FAMILY 間諜家家酒")
+        self.assertEqual(danmaku_titles.strip_subtitle("Re:從零開始的異世界生活"), "")
+        self.assertEqual(danmaku_titles.strip_subtitle("葬送的芙莉蓮"), "")
+
+    def test_taiwan_title_resolution_priority_and_cache(self) -> None:
+        tmdb_payload = {
+            "name": "輝夜姬想讓人告白～天才們的戀愛頭腦戰～",
+            "original_name": "かぐや様は告らせたい～天才たちの恋愛頭脳戦～",
+            "alternative_titles": {
+                "results": [{"iso_3166_1": "TW", "title": "輝夜姬想讓人告白"}]
+            },
+        }
+        calls = {"tmdb": 0}
+
+        def handler(method, url, params=None, data=None, headers=None):
+            calls["tmdb"] += 1
+            self.assertEqual((params or {}).get("language"), "zh-TW")
+            return _FakeResponse(200, json_data=tmdb_payload)
+
+        with (
+            mock.patch.object(danmaku_titles.id_mapping_cache, "lookup", new=mock.AsyncMock(return_value={"tmdb_id": "tv/83121/season/1"})),
+            mock.patch.object(danmaku_titles, "make_client", return_value=_FakeAsyncClient(handler)),
+            mock.patch.object(danmaku_titles.bangumi_client, "get_subject_detail", new=mock.AsyncMock(return_value={})),
+        ):
+            res1 = asyncio.run(danmaku_titles.resolve_taiwan_title_candidates(None, 248175, "辉夜大小姐想让我告白～天才们的恋爱头脑战～"))
+            res2 = asyncio.run(danmaku_titles.resolve_taiwan_title_candidates(None, 248175, "辉夜大小姐想让我告白～天才们的恋爱头脑战～"))
+        self.assertEqual(calls["tmdb"], 1)
+        self.assertEqual(res1, res2)
+        self.assertEqual(res1["taiwan_title"], "輝夜姬想讓人告白")
+        self.assertEqual(res1["candidates"][0]["source"], "tmdb_tw")
+
+        # Fallback to Bangumi TW alias when TMDB unavailable
+        danmaku_titles.clear_cache()
+        bgm_subject = {
+            "name_cn": "辉夜大小姐想让我告白",
+            "infobox": [
+                {
+                    "key": "别名",
+                    "value": [
+                        {"k": "台湾译名", "v": "輝夜姬想讓人告白"},
+                        {"v": "Kaguya-sama"},
+                    ],
+                }
+            ],
+        }
+        with (
+            mock.patch.object(danmaku_titles, "_resolve_tmdb_target", new=mock.AsyncMock(return_value=None)),
+            mock.patch.object(danmaku_titles.bangumi_client, "get_subject_detail", new=mock.AsyncMock(return_value=bgm_subject)),
+        ):
+            res_bgm = asyncio.run(danmaku_titles.resolve_taiwan_title_candidates(None, 999001, "辉夜大小姐想让我告白"))
+        self.assertEqual(res_bgm["taiwan_title"], "輝夜姬想讓人告白")
+        self.assertEqual(res_bgm["candidates"][0]["source"], "bangumi_tw")
+
+        # Fallback to S2T when both TMDB and Bangumi fail
+        danmaku_titles.clear_cache()
+        with (
+            mock.patch.object(danmaku_titles, "_resolve_tmdb_target", new=mock.AsyncMock(return_value=None)),
+            mock.patch.object(danmaku_titles.bangumi_client, "get_subject_detail", new=mock.AsyncMock(side_effect=RuntimeError("offline"))),
+        ):
+            res_s2t = asyncio.run(danmaku_titles.resolve_taiwan_title_candidates(None, 999002, "FX战士久留美"))
+        self.assertEqual(res_s2t["taiwan_title"], "FX戰士久留美")
+        self.assertEqual(res_s2t["candidates"][0]["source"], "s2t")
+
+    def test_bahamut_search_retries_stripped_subtitle(self) -> None:
+        seen: list[str] = []
+        hit_html = """
+        <div class="animate-theme-list"><div class="theme-list-block">
+          <a class="theme-list-main" href="animeRef.php?sn=99999">
+            <p class="theme-name">輝夜姬想讓人告白</p>
+          </a>
+        </div></div>
+        """
+        empty_html = '<div class="animate-theme-list"><div class="theme-list-block">沒有搜尋到動畫</div></div>'
+
+        def handler(method, url, params=None, data=None, headers=None):
+            kw = (params or {}).get("keyword", "")
+            seen.append(kw)
+            return _FakeResponse(200, text=hit_html if kw == "輝夜姬想讓人告白" else empty_html)
+
+        with mock.patch("custom.services.danmaku_bahamut.make_client", return_value=_FakeAsyncClient(handler)):
+            res = asyncio.run(danmaku_bahamut.search_bahamut("輝夜姬想讓人告白～天才們的戀愛頭腦戰～"))
+        self.assertEqual(seen, ["輝夜姬想讓人告白～天才們的戀愛頭腦戰～", "輝夜姬想讓人告白"])
+        self.assertEqual(res["matched_query"], "輝夜姬想讓人告白")
+        self.assertEqual(res["items"][0]["title"], "輝夜姬想讓人告白")
+
+    def test_pick_best_chinese_sub_track_and_srt_to_ass(self) -> None:
+        tracks = [
+            {"index": 1, "codec": "ass", "language": "eng", "title": "English", "default": True, "forced": False},
+            {"index": 2, "codec": "hdmv_pgs_subtitle", "language": "chi", "title": "繁中 PGS", "default": False, "forced": False},
+            {"index": 3, "codec": "subrip", "language": "chi", "title": "簡中 SRT", "default": False, "forced": False},
+            {"index": 4, "codec": "ass", "language": "chi", "title": "Signs & Songs", "default": False, "forced": True},
+            {"index": 5, "codec": "ass", "language": "chi", "title": "繁中 Dialogue", "default": True, "forced": False},
+        ]
+        best, reason = danmaku_ass.pick_best_chinese_sub_track(tracks)
+        self.assertIsNone(reason)
+        self.assertEqual(best["index"], 5)
+
+        und_best, _ = danmaku_ass.pick_best_chinese_sub_track(
+            [{"index": 1, "codec": "ass", "language": "und", "title": "", "default": True, "forced": False}]
+        )
+        self.assertEqual(und_best["index"], 1)
+
+        pgs_best, pgs_reason = danmaku_ass.pick_best_chinese_sub_track(
+            [{"index": 1, "codec": "hdmv_pgs_subtitle", "language": "chi", "title": "PGS", "default": True, "forced": False}]
+        )
+        self.assertIsNone(pgs_best)
+        self.assertIn("PGS", pgs_reason)
+
+        ass_doc = danmaku_ass.srt_to_ass_text(
+            "1\n00:00:01,500 --> 00:00:04,250\n<i>第一行</i>\n第二行\n"
+        )
+        self.assertIn("PlayResX: 1920", ass_doc)
+        self.assertIn("Dialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,第一行\\N第二行", ass_doc)
 
 
 if __name__ == "__main__":

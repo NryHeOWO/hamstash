@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from bs4 import BeautifulSoup
 import httpx
 
+from custom.services.danmaku_titles import strip_subtitle
 from custom.services.danmaku_types import DanmakuError, DanmakuItem
 from services import subtitles
 from services.proxy import get_proxy_url, make_client
@@ -349,18 +350,44 @@ def parse_bahamut_episodes_html(
     }
 
 
-def _build_search_candidates(keyword: str) -> list[str]:
+def _build_search_candidates(
+    keyword: str,
+    extra_candidates: list[str] | None = None,
+) -> list[str]:
     trad = simplified_to_traditional(keyword).strip()
+    stripped_trad = strip_subtitle(trad)
     compact = re.sub(r"\s+", "", trad)
+    compact_stripped = re.sub(r"\s+", "", stripped_trad) if stripped_trad else ""
+
+    raw_pool: list[str] = [trad, stripped_trad, compact, compact_stripped, keyword.strip()]
+    for extra in extra_candidates or []:
+        extra_clean = (extra or "").strip()
+        if not extra_clean:
+            continue
+        extra_trad = simplified_to_traditional(extra_clean).strip()
+        raw_pool.append(extra_trad)
+        raw_pool.append(strip_subtitle(extra_trad))
+
     candidates: list[str] = []
-    for cand in (trad, compact, keyword.strip()):
-        if cand and cand not in candidates:
-            candidates.append(cand)
+    seen_cf: set[str] = set()
+    for cand in raw_pool:
+        if not cand:
+            continue
+        cf = cand.casefold()
+        if cf in seen_cf:
+            continue
+        seen_cf.add(cf)
+        candidates.append(cand)
+        if len(candidates) >= 5:
+            break
     return candidates
 
 
-async def search_bahamut(query: str) -> dict[str, Any]:
-    """Search Bahamut AniGamer by keyword (auto S2T) or resolve direct sn/ref URL input."""
+async def search_bahamut(
+    query: str,
+    extra_candidates: list[str] | None = None,
+) -> dict[str, Any]:
+    """Search Bahamut AniGamer by keyword (auto S2T + subtitle stripping) or resolve direct sn/ref URL input."""
     kind, value = parse_bahamut_input(query)
     if not value:
         raise DanmakuError(400, "請輸入關鍵字或巴哈姆特動畫瘋連結 / sn 編號")
@@ -410,17 +437,18 @@ async def search_bahamut(query: str) -> dict[str, Any]:
                         }
                     ],
                     "warning": warning,
+                    "matched_query": value,
                 }
 
-            for candidate in _build_search_candidates(value):
+            for candidate in _build_search_candidates(value, extra_candidates):
                 resp = await client.get(SEARCH_URL, params={"keyword": candidate})
                 if _is_cloudflare_block(resp.status_code, resp.text):
                     raise DanmakuError(403, _CLOUDFLARE_MSG)
                 resp.raise_for_status()
                 items = parse_bahamut_search_html(resp.text)
                 if items:
-                    return {"items": items, "warning": None}
-            return {"items": [], "warning": None}
+                    return {"items": items, "warning": None, "matched_query": candidate}
+            return {"items": [], "warning": None, "matched_query": None}
     except DanmakuError:
         raise
     except httpx.HTTPError as exc:

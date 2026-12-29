@@ -66,3 +66,36 @@ export function updateCustomSettings(patch: CustomSettingsPatch): Promise<Custom
     body: JSON.stringify(patch),
   });
 }
+
+export interface AnimeThemeSong {
+  slug: string;
+  type: string;
+  sequence: number | null;
+  label: string;
+  song_title: string;
+  artists: string[];
+  episodes: string;
+}
+
+export interface AnimeThemeLookupResult {
+  anime_name: string;
+  anime_slug: string;
+  match_method: string;
+  themes: AnimeThemeSong[];
+}
+
+export interface AnimeThemeLookupResponse {
+  result: AnimeThemeLookupResult | null;
+}
+
+export function lookupAnimeThemes(params: {
+  folderName?: string;
+  bgmId?: number | null;
+  title?: string;
+}): Promise<AnimeThemeLookupResponse> {
+  const qs = new URLSearchParams();
+  if (params.folderName) qs.set("folder_name", params.folderName);
+  if (params.bgmId) qs.set("bgm_id", String(params.bgmId));
+  if (params.title?.trim()) qs.set("title", params.title.trim());
+  return customFetch<AnimeThemeLookupResponse>(`/custom/animethemes/lookup?${qs.toString()}`);
+}

@@ -24,6 +24,7 @@ import { btnGhost, btnPrimary, control, seg, segOff, segOn } from "../../pages/l
 import {
   buildDownloadSummary,
   formatDuration,
+  formatEmbeddedTrackOption,
   rememberedToSearchItem,
   type DanmakuContextResponse,
   type DanmakuEpisodeItem,
@@ -34,6 +35,7 @@ import {
   type ExistingSubItem,
   type ExistingSubsResponse,
   type OutputMode,
+  type PreferredSubLang,
   type SearchResponse,
   type SearchResultItem,
 } from "./danmakuShared";
@@ -78,12 +80,14 @@ export function DanmakuDialog({
   const [existingSubs, setExistingSubs] = useState<ExistingSubItem[]>([]);
   const [videoStem, setVideoStem] = useState<string>(() => episode.filename.replace(/\.[^.]+$/, ""));
   const [isMkv, setIsMkv] = useState(false);
+  const [embeddedTracks, setEmbeddedTracks] = useState<EmbeddedSubTrack[]>([]);
   const [embeddedBestTrack, setEmbeddedBestTrack] = useState<EmbeddedSubTrack | null>(null);
   const [embeddedReason, setEmbeddedReason] = useState<string | null>(null);
+  const [preferredSubLang, setPreferredSubLang] = useState<PreferredSubLang>("cht");
   const [subsLoading, setSubsLoading] = useState(false);
 
   const [mode, setMode] = useState<OutputMode>("standalone");
-  const [mergeTargetSub, setMergeTargetSub] = useState<string>("");
+  const [mergeSelection, setMergeSelection] = useState<string>("");
 
   const [hasBilibiliCookie, setHasBilibiliCookie] = useState<boolean>(false);
   const [showStyleControls, setShowStyleControls] = useState(false);
@@ -116,24 +120,52 @@ export function DanmakuDialog({
         `/custom/danmaku/existing-subs?rel_path=${encodeURIComponent(episode.rel_path)}`
       );
       if (!mountedRef.current) return;
+      const tracks = data.embedded_tracks ?? [];
       setVideoStem(data.video_stem);
       setExistingSubs(data.items);
       setIsMkv(!!data.is_mkv);
+      setEmbeddedTracks(tracks);
       setEmbeddedBestTrack(data.embedded_best_track ?? null);
       setEmbeddedReason(data.embedded_reason ?? null);
-      if (data.items.length > 0) {
-        const preferred = data.items.find((item) => item.matches_video) ?? data.items[0];
-        setMergeTargetSub((prev) =>
-          prev && data.items.some((item) => item.filename === prev) ? prev : preferred.filename
-        );
-      } else {
-        setMergeTargetSub("");
+      if (data.preferred_sub_lang) {
+        setPreferredSubLang(data.preferred_sub_lang);
       }
+
+      const isSelectionValid = (sel: string): boolean => {
+        if (sel.startsWith("ext:")) {
+          const filename = sel.slice(4);
+          return data.items.some((item) => item.filename === filename);
+        }
+        if (sel.startsWith("mkv:")) {
+          const idx = Number(sel.slice(4));
+          return tracks.some(
+            (track) => track.supported && (track.stream_index ?? track.index) === idx
+          );
+        }
+        return false;
+      };
+
+      const matchingExt = data.items.find((item) => item.matches_video);
+      const bestTrack = data.embedded_best_track;
+      const firstSupportedMkv = tracks.find((track) => track.supported);
+      const autoSelection = matchingExt
+        ? `ext:${matchingExt.filename}`
+        : bestTrack && bestTrack.supported
+          ? `mkv:${bestTrack.stream_index ?? bestTrack.index}`
+          : data.items.length > 0
+            ? `ext:${data.items[0].filename}`
+            : firstSupportedMkv
+              ? `mkv:${firstSupportedMkv.stream_index ?? firstSupportedMkv.index}`
+              : "";
+
+      setMergeSelection((prev) => (prev && isSelectionValid(prev) ? prev : autoSelection));
     } catch {
       if (!mountedRef.current) return;
       setExistingSubs([]);
+      setEmbeddedTracks([]);
       setEmbeddedBestTrack(null);
       setEmbeddedReason(null);
+      setMergeSelection("");
     } finally {
       if (mountedRef.current) setSubsLoading(false);
     }
@@ -177,6 +209,9 @@ export function DanmakuDialog({
         if (!active) return;
         setHasBilibiliCookie(cfg.has_bilibili_cookie);
         setStyleConfig(normalizeDanmakuStyle(cfg.danmaku_style, cfg));
+        if (cfg.preferred_sub_lang) {
+          setPreferredSubLang(cfg.preferred_sub_lang);
+        }
       })
       .catch(() => {
         // Keep built-in defaults if custom settings endpoint is unavailable.
@@ -290,6 +325,25 @@ export function DanmakuDialog({
     [episodes, selectedEpisodeId]
   );
 
+  const hasSupportedEmbeddedTrack = useMemo(
+    () => embeddedTracks.some((track) => track.supported),
+    [embeddedTracks]
+  );
+
+  const hasSelectableMergeSource = existingSubs.length > 0 || hasSupportedEmbeddedTrack;
+
+  const selectedExternalSub = mergeSelection.startsWith("ext:") ? mergeSelection.slice(4) : null;
+  const selectedEmbeddedTrack = useMemo(() => {
+    if (!mergeSelection.startsWith("mkv:")) return null;
+    const idx = Number(mergeSelection.slice(4));
+    return (
+      embeddedTracks.find((track) => (track.stream_index ?? track.index) === idx) ??
+      (embeddedBestTrack && (embeddedBestTrack.stream_index ?? embeddedBestTrack.index) === idx
+        ? embeddedBestTrack
+        : null)
+    );
+  }, [embeddedBestTrack, embeddedTracks, mergeSelection]);
+
   const canDownload = !busy && !!selectedEpisodeId;
 
   const handleDownload = async () => {
@@ -303,11 +357,19 @@ export function DanmakuDialog({
         source,
         episode_id: selectedEpisodeId,
         mode,
+        preferred_sub_lang: preferredSubLang,
         danmaku_style: normalizedStyle,
         time_offset_sec: timeOffsetSec,
       };
-      if (needsMergeTarget && existingSubs.length > 0 && mergeTargetSub) {
-        payload.merge_target_sub = mergeTargetSub;
+      if (needsMergeTarget) {
+        if (mergeSelection.startsWith("ext:") && mergeSelection.length > 4) {
+          payload.merge_target_sub = mergeSelection.slice(4);
+        } else if (mergeSelection.startsWith("mkv:") && mergeSelection.length > 4) {
+          const trackIdx = Number(mergeSelection.slice(4));
+          if (Number.isInteger(trackIdx) && trackIdx >= 0) {
+            payload.embedded_track_index = trackIdx;
+          }
+        }
       }
       if (bgmId) payload.bgm_id = bgmId;
       if (seasonName) payload.season = seasonName;
@@ -635,41 +697,72 @@ export function DanmakuDialog({
                     重新掃描字幕
                   </button>
                 </div>
-                {existingSubs.length > 0 ? (
+                {hasSelectableMergeSource ? (
                   <>
                     <select
                       id="danmaku-merge-sub"
-                      value={mergeTargetSub}
+                      value={mergeSelection}
                       disabled={downloading}
-                      onChange={(event) => setMergeTargetSub(event.target.value)}
+                      onChange={(event) => setMergeSelection(event.target.value)}
                       className={`${control} mt-2 w-full`}
                     >
                       {existingSubs.map((sub) => (
-                        <option key={sub.filename} value={sub.filename}>
-                          {sub.filename}
+                        <option key={`ext:${sub.filename}`} value={`ext:${sub.filename}`}>
+                          外掛 .ass · {sub.filename}
                           {sub.matches_video ? "（匹配本集）" : ""}
                         </option>
                       ))}
+                      {embeddedTracks.map((track) => {
+                        const idx = track.stream_index ?? track.index;
+                        return (
+                          <option
+                            key={`mkv:${idx}`}
+                            value={`mkv:${idx}`}
+                            disabled={!track.supported}
+                          >
+                            {formatEmbeddedTrackOption(track)}
+                          </option>
+                        );
+                      })}
                     </select>
-                    <p className="mt-1.5 text-[11px] text-muted">
-                      安全保護：原對話字幕「{mergeTargetSub}」絕不會被修改或覆寫，合併結果將另存為{" "}
-                      <span className="font-mono text-paper">{videoStem}.danmaku-merged.ass</span>。
-                    </p>
+                    {selectedExternalSub ? (
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        安全保護：原對話字幕「{selectedExternalSub}」絕不會被修改或覆寫，合併結果將另存為{" "}
+                        <span className="font-mono text-paper">{videoStem}.danmaku-merged.ass</span>。
+                      </p>
+                    ) : selectedEmbeddedTrack ? (
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        安全保護：將抽取「{formatEmbeddedTrackOption(selectedEmbeddedTrack)}」並與彈幕非破壞性合併為{" "}
+                        <span className="font-mono text-paper">{videoStem}.danmaku-merged.ass</span>，原影片不會被改動。
+                      </p>
+                    ) : (
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        合併結果將另存為{" "}
+                        <span className="font-mono text-paper">{videoStem}.danmaku-merged.ass</span>，原字幕與原影片不會被改動。
+                      </p>
+                    )}
                   </>
-                ) : isMkv && embeddedBestTrack ? (
-                  <p className="mt-2 rounded-md border border-vermillion/35 bg-vermillion/10 p-2 text-xs text-paper">
-                    已偵測到 MKV 內封中文字幕（軌 #{embeddedBestTrack.index} ·{" "}
-                    {embeddedBestTrack.label || embeddedBestTrack.codec}），將自動抽取並與彈幕非破壞性合併為{" "}
-                    <span className="font-mono text-vermillion">{videoStem}.danmaku-merged.ass</span>
-                    ，不改動原影片。
-                  </p>
                 ) : (
-                  <p className="mt-2 text-xs text-muted">
-                    未找到外掛 .ass 字幕
-                    {embeddedReason ? `（${embeddedReason}）` : ""}
-                    ，若繼續將自動退回產生獨立彈幕檔{" "}
-                    <span className="font-mono text-paper">{videoStem}.danmaku.ass</span>。
-                  </p>
+                  <div className="mt-2 space-y-1.5 text-xs text-muted">
+                    <p>
+                      未找到可用的外掛 .ass 或 MKV 文字內封字幕
+                      {embeddedReason ? `（${embeddedReason}）` : ""}
+                      ，若繼續將自動退回產生獨立彈幕檔{" "}
+                      <span className="font-mono text-paper">{videoStem}.danmaku.ass</span>。
+                    </p>
+                    {isMkv && embeddedTracks.length > 0 && (
+                      <ul className="space-y-0.5 rounded-md border border-border bg-surface/70 px-2.5 py-1.5 text-[11px]">
+                        {embeddedTracks.map((track) => {
+                          const idx = track.stream_index ?? track.index;
+                          return (
+                            <li key={`unsupported:${idx}`}>
+                              {formatEmbeddedTrackOption(track)}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
                 )}
               </div>
             )}

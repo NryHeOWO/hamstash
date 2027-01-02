@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from custom.config import (
     load_custom_settings,
     normalize_danmaku_style,
+    normalize_preferred_sub_lang,
     save_custom_settings,
 )
 
@@ -55,6 +56,7 @@ class CustomSettingsPatch(BaseModel):
     danmaku_speed_sec: float | None = Field(default=None, ge=2.0, le=30.0)
     danmaku_max_density: int | None = Field(default=None, ge=0, le=200)
     max_density_per_sec: int | None = Field(default=None, ge=0, le=200)
+    preferred_sub_lang: Literal["cht", "chs", "default"] | None = None
     danmaku_style: DanmakuStylePatch | None = None
 
 
@@ -83,6 +85,7 @@ def _public_view(data: dict[str, Any]) -> dict[str, Any]:
         "danmaku_area": round(float(style["screen_area"]) / 100.0, 2),
         "danmaku_speed_sec": float(style["scroll_duration"]),
         "danmaku_max_density": int(data.get("danmaku_max_density", 0) or 0),
+        "preferred_sub_lang": normalize_preferred_sub_lang(data.get("preferred_sub_lang")),
         "danmaku_style": style,
     }
 
@@ -118,6 +121,9 @@ def update_settings(payload: CustomSettingsPatch) -> dict[str, Any]:
 
     if payload.changelog_url is not None:
         patch["changelog_url"] = _validate_changelog_url(payload.changelog_url)
+
+    if payload.preferred_sub_lang is not None:
+        patch["preferred_sub_lang"] = payload.preferred_sub_lang
 
     if payload.danmaku_style is not None:
         patch["danmaku_style"] = payload.danmaku_style.model_dump(exclude_none=True)

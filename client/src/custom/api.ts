@@ -3,6 +3,8 @@ import type { DanmakuStyleConfig } from "./danmakuStyle";
 
 export type { DanmakuStyleConfig };
 
+export type PreferredSubLang = "cht" | "chs" | "default";
+
 export interface CustomSettings {
   has_tmdb_api_key: boolean;
   tmdb_api_key_preview: string;
@@ -15,6 +17,7 @@ export interface CustomSettings {
   danmaku_area: number;
   danmaku_speed_sec: number;
   danmaku_max_density: number;
+  preferred_sub_lang?: PreferredSubLang;
   danmaku_style?: DanmakuStyleConfig;
 }
 
@@ -30,6 +33,7 @@ export interface CustomSettingsPatch {
   danmaku_area?: number;
   danmaku_speed_sec?: number;
   danmaku_max_density?: number;
+  preferred_sub_lang?: PreferredSubLang;
   danmaku_style?: Partial<DanmakuStyleConfig>;
 }
 

@@ -5,6 +5,10 @@
 ## [待发布]
 
 ### 新增
+- **MKV 多內封字幕軌清單、語言偏好與手動指定抽取**（`server/custom/config.py`、`routers/custom_settings.py`、`services/danmaku_ass.py`、`routers/danmaku.py`、`client/src/custom/components/DanmakuDialog.tsx`、`BatchDanmakuDialog.tsx`、`CustomSettingsSection.tsx`）：
+  - `GET /custom/danmaku/existing-subs` 新增回傳完整 `embedded_tracks` 陣列（含 `stream_index`、`codec`、`language`、`title`、`is_default`、`supported`、`unsupported_reason` 與 `script_variant`），並支援以 `preferred_sub_lang`（`cht` 繁體優先為預設／`chs` 簡體優先／`default` 依檔案預設軌）評分挑選；`pick_best_chinese_sub_track()` 讓繁體文字軌權重高於僅標記 `is_default=True` 的簡體軌（修正 LoliHouse 簡繁雙軌自動選中繁體軌），並以執行緒安全的短快取加速切換。
+  - `POST /custom/danmaku/download` 支援 `embedded_track_index` 明確指定抽取的 MKV 軌道（不被自動評分或外掛 `.ass` 覆蓋），`POST /custom/danmaku/batch-status` 亦回傳各集 `embedded_best_track`。
+  - 單集彈窗「合併來源字幕」改為可選 `<select>` 下拉清單（並列外掛 `.ass` 與全部 MKV 內封軌，圖形字幕標示停用原因）；批量彈窗與「設定 → Fork 擴展」新增「內封字幕合併偏好」切換，每集列即時顯示將採用的軌道徽章（如 `內封 軌#3 繁體`）。
 - **彈幕防重疊排版引擎升級與共用細緻樣式面板**（`server/custom/config.py`、`routers/custom_settings.py`、`services/danmaku_types.py`、`services/danmaku_ass.py`、`routers/danmaku.py`、`client/src/custom/danmakuStyle.ts`、`components/DanmakuStylePanel.tsx`）：
   - 擴充 19 項彈幕樣式與過濾設定（`font_name`、`bold`、`font_size`、`outline`、`shadow`、`opacity`、`scroll_duration`、`fixed_duration`、`screen_area`、`line_height_scale`、`horizontal_gap`、`margin_top`、`density_percent`、`overflow_mode`、`top_mode`、`bottom_mode`、`allow_color`、`dedup_window_sec`、`blocked_keywords`），並完整向下相容舊版 `custom_settings.json` 與 `max_density_per_sec`。
   - 強化 `estimate_text_width`（以 `unicodedata.east_asian_width` 區分漢字／假名／全形／Emoji／半形，含粗體、描邊與 1.12 安全係數）、滾動進場間距＋防追尾、固定頂底獨立軌道與 `overflow_mode="drop"` 零重疊丟棄、2 秒視窗確定性抽稀、刷屏去重與關鍵字屏蔽。
@@ -35,6 +39,9 @@
   - 精簡 `ThemesDrawer` 為純 OP/ED 分組清單，每列提供一鍵複製「歌名 - 歌手名」按鈕，且不因背景遮罩拖曳誤關。
 
 ### 修復
+- **蜜柑計畫（Mikan）搜尋結果解析相容新版 `yz-table` 版面**（`server/custom/sources/mikan.py`）：
+  - 蜜柑計畫改版後將搜尋結果頁從舊版 `table.table` / `tr.js-search-results-row` / `a.magnet-link-wrap` 改為 `table.yz-table` / `tr.js-episode` / `a.yz-table__name` / `button.js-magnet` / `.yz-table__size` / `.yz-table__time`，導致舊選擇器回傳 0 筆。
+  - 同步支援新版 `yz-table`（並忽略行動端重複的 `li.yz-mres`）、`data-magnet` / `data-episode-hash` / `.torrent` 40-hex 磁力回退與舊版鏡像站 DOM；補齊對應回歸單元測試。
 - **多季番劇「繼續觀看」下一集定位錯誤**（`server/custom/services/dashboard_stats.py`、`client/src/custom/jumpTarget.ts`、`DashboardPage.tsx`、`LibraryPage.tsx`、`LibraryDetailView.tsx`）：
   - 改以升序季別與集數（`Season 01` < `Season 02` < …，作品名桶／劇場版／OVA 次之，`Season 00` / `Specials` / `Others` 最後）並從最新觀看紀錄（`watched_at`）往後尋找第一個未看正片集數，跨季接續 `S01E12 → S02E01`，之後全已看時才退回最早未看正片集數；同時回傳 `next_episode_rel_path`。
   - 前端詳情頁跳轉改以 `rel_path` 與 `season + filename` 精準定位高亮（不再以裸 `filename` 誤中上方其他季別），並新增前後端多季回歸測試。

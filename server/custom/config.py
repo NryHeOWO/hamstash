@@ -48,9 +48,11 @@ DEFAULTS: dict[str, Any] = {
     "danmaku_area": 0.45,
     "danmaku_speed_sec": 14.0,
     "danmaku_max_density": 0,
+    "preferred_sub_lang": "cht",
     "danmaku_style": {**DANMAKU_STYLE_DEFAULTS, "blocked_keywords": []},
 }
 
+_VALID_PREFERRED_SUB_LANGS = ("cht", "chs", "default")
 _VALID_OVERFLOW_MODES = ("drop", "overlap")
 _VALID_TOP_MODES = ("keep", "scroll", "hide")
 _VALID_BOTTOM_MODES = ("hide", "scroll", "keep")
@@ -205,6 +207,15 @@ def _apply_legacy_danmaku_keys(target: dict[str, Any], src: dict[str, Any]) -> N
         )
 
 
+def normalize_preferred_sub_lang(value: Any, fallback: str = "cht") -> str:
+    """Normalize preferred embedded MKV subtitle language mode."""
+    safe_fallback = fallback if fallback in _VALID_PREFERRED_SUB_LANGS else "cht"
+    if not isinstance(value, str):
+        return safe_fallback
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in _VALID_PREFERRED_SUB_LANGS else safe_fallback
+
+
 def normalize_danmaku_style(raw_settings: dict[str, Any] | None) -> dict[str, Any]:
     """Build a normalized 19-field danmaku_style dict from stored or legacy settings."""
     style = _copy_style_defaults()
@@ -268,6 +279,7 @@ def load_custom_settings() -> dict[str, Any]:
     with _LOCK:
         stored = _read_raw_unlocked(get_custom_settings_path())
         merged = {**_copy_defaults(), **stored}
+        merged["preferred_sub_lang"] = normalize_preferred_sub_lang(merged.get("preferred_sub_lang"))
         merged["danmaku_style"] = normalize_danmaku_style(stored)
         return merged
 
@@ -278,8 +290,16 @@ def save_custom_settings(patch: dict[str, Any]) -> dict[str, Any]:
     with _LOCK:
         path = get_custom_settings_path()
         stored = _read_raw_unlocked(path)
+        current_lang = normalize_preferred_sub_lang(stored.get("preferred_sub_lang"))
         current_style = normalize_danmaku_style(stored)
         merged = {**_copy_defaults(), **stored, **patch}
+        if "preferred_sub_lang" in patch:
+            merged["preferred_sub_lang"] = normalize_preferred_sub_lang(
+                patch.get("preferred_sub_lang"),
+                current_lang,
+            )
+        else:
+            merged["preferred_sub_lang"] = current_lang
 
         style_patch = patch.get("danmaku_style")
         if isinstance(style_patch, dict):

@@ -50,6 +50,72 @@ class MikanAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.detail_url, f"https://mikanani.me/Home/Episode/{HEX_HASH}")
         self.assertEqual(item.info_hash, HEX_HASH)
 
+    def test_parse_new_yz_table_html_and_ignore_mobile_duplicates(self):
+        hash_fallback = "fedcba9876543210fedcba9876543210fedcba98"
+        html = f"""
+        <table class="yz-table">
+          <tbody>
+            <tr class="js-episode"
+                data-bangumi-id="4064"
+                data-episode-hash="{HEX_HASH}"
+                data-magnet="magnet:?xt=urn:btih:{HEX_HASH}&amp;tr=http://example.com">
+              <td class="yz-table__check"><input type="checkbox" class="yz-check js-table-check" /></td>
+              <td>
+                <a class="yz-table__name" href="/Home/Episode/{HEX_HASH}" target="_blank">
+                  [云光字幕组] 学生会也有洞！ Seitokai ni mo Ana wa Aru! [11][简体双语][1080p]
+                </a>
+              </td>
+              <td class="yz-table__size">380.5MB</td>
+              <td class="yz-table__time"><time>2026/12/30 15:52</time></td>
+              <td class="yz-table__ops">
+                <button class="js-magnet yz-table__magnet" data-clipboard-text="magnet:?xt=urn:btih:{HEX_HASH}&amp;tr=http://example.com">磁链</button>
+              </td>
+            </tr>
+            <tr class="js-episode" data-bangumi-id="4064" data-episode-hash="{hash_fallback}">
+              <td class="yz-table__check"><input type="checkbox" /></td>
+              <td>
+                <a class="yz-table__name" href="/Home/Episode/{hash_fallback}">
+                  [ANi] 学生会也有洞！ - 12 [1080P][MP4]
+                </a>
+              </td>
+              <td class="yz-table__size">410.0MB</td>
+              <td class="yz-table__time"><time>2026/12/31 12:00</time></td>
+            </tr>
+          </tbody>
+        </table>
+        <ul class="yz-mres-list">
+          <li class="yz-mres js-sort-item" data-index="0" hidden="">
+            <div class="yz-mres__text">
+              <a class="yz-mres__name" href="/Home/Episode/{HEX_HASH}">
+                [云光字幕组] 学生会也有洞！ Seitokai ni mo Ana wa Aru! [11][简体双语][1080p]
+              </a>
+              <time class="yz-mres__date">2026/12/30 15:52 发布</time>
+            </div>
+            <a class="yz-mres__download" href="magnet:?xt=urn:btih:{HEX_HASH}">磁链</a>
+          </li>
+        </ul>
+        """
+        items = self.adapter._parse_page(html)
+        self.assertEqual(len(items), 2)
+
+        first = items[0]
+        self.assertEqual(first.source, "mikan")
+        self.assertEqual(first.fansub_name, "云光字幕组")
+        self.assertIn("学生会也有洞！", first.title)
+        self.assertTrue(first.magnet.startswith(f"magnet:?xt=urn:btih:{HEX_HASH}"))
+        self.assertEqual(first.size, int(380.5 * 1024 * 1024))
+        self.assertEqual(first.created_at, "2026/12/30 15:52")
+        self.assertEqual(first.detail_url, f"https://mikanani.me/Home/Episode/{HEX_HASH}")
+        self.assertEqual(first.info_hash, HEX_HASH)
+
+        second = items[1]
+        self.assertEqual(second.fansub_name, "ANi")
+        self.assertEqual(second.info_hash, hash_fallback)
+        self.assertTrue(second.magnet.startswith(f"magnet:?xt=urn:btih:{hash_fallback}&dn="))
+        self.assertEqual(second.size, int(410.0 * 1024 * 1024))
+        self.assertEqual(second.created_at, "2026/12/31 12:00")
+        self.assertEqual(second.detail_url, f"https://mikanani.me/Home/Episode/{hash_fallback}")
+
     async def test_search_page_gt_1_returns_empty(self):
         with patch("custom.sources.mikan.http_get", new=AsyncMock()) as mock_get:
             res = await self.adapter.search(SearchCriteria(keyword="芙莉蓮"), None, page=2)

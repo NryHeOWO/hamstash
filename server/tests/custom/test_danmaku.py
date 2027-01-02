@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -1118,10 +1119,22 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
             "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,MKV 內封對白\n"
         )
 
-        def fake_extract(video_path: Path, dest_dir: Path):
+        def fake_extract(
+            video_path: Path,
+            dest_dir: Path,
+            preferred_sub_lang: str = "cht",
+            stream_index: int | None = None,
+        ):
             out = dest_dir / "extracted.ass"
             out.write_text(extracted_ass_content, encoding="utf-8")
-            return out, {"index": 2, "codec": "ass", "language": "chi", "label": "繁中 · chi · ASS"}
+            idx = stream_index if stream_index is not None else 2
+            return out, {
+                "stream_index": idx,
+                "index": idx,
+                "codec": "ass",
+                "language": "chi",
+                "label": "繁中 · chi · ASS",
+            }
 
         with (
             mock.patch("custom.services.danmaku_bilibili.fetch_bilibili_danmaku", new=mock.AsyncMock(return_value=mock_items)),
@@ -1207,6 +1220,164 @@ class DanmakuRouterSecurityTests(unittest.TestCase):
                 )
             )
         self.assertEqual(res["rendered_count"], 1)
+
+    def test_existing_subs_and_batch_status_return_embedded_tracks_and_preference(self) -> None:
+        danmaku_ass.clear_mkv_probe_cache()
+        mkv_no_ext = self.season_dir / "Frieren - S01E06.mkv"
+        mkv_no_ext.write_bytes(b"fake-mkv-no-ext")
+        mkv_rel = "Frieren/Season 1/Frieren - S01E06.mkv"
+
+        ffprobe_json = json.dumps(
+            {
+                "streams": [
+                    {
+                        "index": 2,
+                        "codec_name": "ass",
+                        "disposition": {"default": 1, "forced": 0},
+                        "tags": {"language": "chi", "title": "简体中文"},
+                    },
+                    {
+                        "index": 3,
+                        "codec_name": "ass",
+                        "disposition": {"default": 0, "forced": 0},
+                        "tags": {"language": "chi", "title": "繁體中文"},
+                    },
+                    {
+                        "index": 4,
+                        "codec_name": "hdmv_pgs_subtitle",
+                        "disposition": {"default": 0, "forced": 0},
+                        "tags": {"language": "jpn", "title": "PGS"},
+                    },
+                ]
+            }
+        )
+        fake_tools = {
+            "tool": "ffmpeg",
+            "ffprobe": "ffprobe",
+            "ffmpeg": "ffmpeg",
+            "mkvmerge": None,
+            "mkvextract": None,
+        }
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            if cmd[0] == "ffprobe":
+                return mock.Mock(returncode=0, stdout=ffprobe_json, stderr="")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with (
+            mock.patch("custom.services.danmaku_ass.detect_mkv_sub_tools", return_value=fake_tools),
+            mock.patch("custom.services.danmaku_ass.subprocess.run", side_effect=fake_run),
+        ):
+            res_cht = asyncio.run(list_existing_subs(rel_path=mkv_rel, preferred_sub_lang=None, db=self.db))
+            self.assertEqual(res_cht["preferred_sub_lang"], "cht")
+            self.assertEqual(len(res_cht["embedded_tracks"]), 3)
+            self.assertEqual(res_cht["embedded_best_track"]["stream_index"], 3)
+            pgs_track = next(t for t in res_cht["embedded_tracks"] if t["stream_index"] == 4)
+            self.assertFalse(pgs_track["supported"])
+            self.assertIn("PGS", pgs_track["unsupported_reason"])
+
+            res_chs = asyncio.run(list_existing_subs(rel_path=mkv_rel, preferred_sub_lang="chs", db=self.db))
+            self.assertEqual(res_chs["preferred_sub_lang"], "chs")
+            self.assertEqual(res_chs["embedded_best_track"]["stream_index"], 2)
+
+            res_default = asyncio.run(list_existing_subs(rel_path=mkv_rel, preferred_sub_lang="default", db=self.db))
+            self.assertEqual(res_default["embedded_best_track"]["stream_index"], 2)
+
+            # Batch status reflects preferred_sub_lang for MKVs without external ASS
+            batch_cht = batch_danmaku_status(
+                DanmakuBatchStatusRequest(rel_paths=[mkv_rel], preferred_sub_lang="cht"),
+                db=self.db,
+            )
+            self.assertEqual(batch_cht["preferred_sub_lang"], "cht")
+            self.assertEqual(batch_cht["items"][0]["embedded_best_track"]["stream_index"], 3)
+
+            batch_chs = batch_danmaku_status(
+                DanmakuBatchStatusRequest(rel_paths=[mkv_rel], preferred_sub_lang="chs"),
+                db=self.db,
+            )
+            self.assertEqual(batch_chs["items"][0]["embedded_best_track"]["stream_index"], 2)
+
+            # Probe cache prevents redundant ffprobe invocations across preference switches
+            self.assertEqual(len(calls), 1)
+        danmaku_ass.clear_mkv_probe_cache()
+
+    def test_download_explicit_embedded_track_overrides_default_and_external(self) -> None:
+        captured: dict[str, object] = {}
+        mock_items = [DanmakuItem(3.0, 1, 25, 0xFFFFFF, "指定軌測試")]
+        extracted_ass = (
+            "[Script Info]\nPlayResX: 1920\nPlayResY: 1080\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+            "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+            "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Microsoft YaHei,54,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,20,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,简体對白軌2\n"
+        )
+
+        def fake_extract(
+            video_path: Path,
+            dest_dir: Path,
+            preferred_sub_lang: str = "cht",
+            stream_index: int | None = None,
+        ):
+            captured["preferred_sub_lang"] = preferred_sub_lang
+            captured["stream_index"] = stream_index
+            out = dest_dir / "extracted.ass"
+            out.write_text(extracted_ass, encoding="utf-8")
+            idx = stream_index if stream_index is not None else 3
+            return out, {
+                "stream_index": idx,
+                "index": idx,
+                "codec": "ass",
+                "language": "chi",
+                "label": "简体中文 · chi · ASS",
+            }
+
+        # Even though self.rel_path has matching Frieren - S01E03.chs.ass and preferred_sub_lang="cht",
+        # embedded_track_index=2 MUST force extraction of MKV track #2.
+        with (
+            mock.patch("custom.services.danmaku_bilibili.fetch_bilibili_danmaku", new=mock.AsyncMock(return_value=mock_items)),
+            mock.patch("custom.services.danmaku_ass.extract_embedded_chinese_ass", side_effect=fake_extract),
+        ):
+            res = asyncio.run(
+                download_danmaku(
+                    DanmakuDownloadRequest(
+                        rel_path=self.rel_path,
+                        source="bilibili",
+                        episode_id="888",
+                        mode="merged",
+                        preferred_sub_lang="cht",
+                        embedded_track_index=2,
+                    ),
+                    db=self.db,
+                )
+            )
+        self.assertEqual(captured["preferred_sub_lang"], "cht")
+        self.assertEqual(captured["stream_index"], 2)
+        self.assertFalse(res["fallback_to_standalone"])
+        self.assertIn("MKV 內封軌 #2", res["files"][0]["merged_from"])
+        merged_text = (self.season_dir / "Frieren - S01E03.danmaku-merged.ass").read_text(encoding="utf-8-sig")
+        self.assertIn("简体對白軌2", merged_text)
+        self.assertNotIn("你好世界", merged_text)
+
+        # Reject specifying both merge_target_sub and embedded_track_index
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(
+                download_danmaku(
+                    DanmakuDownloadRequest(
+                        rel_path=self.rel_path,
+                        source="bilibili",
+                        episode_id="888",
+                        mode="merged",
+                        merge_target_sub="Frieren - S01E03.chs.ass",
+                        embedded_track_index=2,
+                    ),
+                    db=self.db,
+                )
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
 
 
 class TaiwanTitleAndMkvSubTests(unittest.TestCase):
@@ -1330,6 +1501,106 @@ class TaiwanTitleAndMkvSubTests(unittest.TestCase):
         )
         self.assertIn("PlayResX: 1920", ass_doc)
         self.assertIn("Dialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,第一行\\N第二行", ass_doc)
+
+    def test_lolihouse_dual_tracks_preference_and_explicit_extract(self) -> None:
+        lolihouse_tracks = [
+            {"index": 2, "codec": "ass", "language": "chi", "title": "简体中文", "default": True, "forced": False},
+            {"index": 3, "codec": "ass", "language": "chi", "title": "繁體中文", "default": False, "forced": False},
+            {"index": 4, "codec": "hdmv_pgs_subtitle", "language": "chi", "title": "PGS 繁中", "default": False, "forced": False},
+        ]
+        best_cht, reason_cht = danmaku_ass.pick_best_chinese_sub_track(lolihouse_tracks, preferred_sub_lang="cht")
+        self.assertIsNone(reason_cht)
+        self.assertEqual(best_cht["stream_index"], 3)
+        self.assertEqual(best_cht["script_variant"], "cht")
+
+        best_chs, reason_chs = danmaku_ass.pick_best_chinese_sub_track(lolihouse_tracks, preferred_sub_lang="chs")
+        self.assertIsNone(reason_chs)
+        self.assertEqual(best_chs["stream_index"], 2)
+        self.assertEqual(best_chs["script_variant"], "chs")
+
+        best_def, reason_def = danmaku_ass.pick_best_chinese_sub_track(lolihouse_tracks, preferred_sub_lang="default")
+        self.assertIsNone(reason_def)
+        self.assertEqual(best_def["stream_index"], 2)
+
+        # Verify signs & songs track with Chinese prefix still receives penalty
+        signs_tracks = [
+            {"index": 1, "codec": "ass", "language": "chi", "title": "繁中 Signs & Songs", "default": True, "forced": False},
+            {"index": 2, "codec": "ass", "language": "chi", "title": "简体中文", "default": False, "forced": False},
+        ]
+        signs_best, _ = danmaku_ass.pick_best_chinese_sub_track(signs_tracks, preferred_sub_lang="cht")
+        self.assertEqual(signs_best["stream_index"], 2)
+
+        # Verify extract_embedded_chinese_ass respects explicit stream_index=2 via -map 0:2
+        danmaku_ass.clear_mkv_probe_cache()
+        ffprobe_json = json.dumps(
+            {
+                "streams": [
+                    {
+                        "index": 2,
+                        "codec_name": "ass",
+                        "disposition": {"default": 1, "forced": 0},
+                        "tags": {"language": "chi", "title": "简体中文"},
+                    },
+                    {
+                        "index": 3,
+                        "codec_name": "ass",
+                        "disposition": {"default": 0, "forced": 0},
+                        "tags": {"language": "chi", "title": "繁體中文"},
+                    },
+                    {
+                        "index": 4,
+                        "codec_name": "hdmv_pgs_subtitle",
+                        "disposition": {"default": 0, "forced": 0},
+                        "tags": {"language": "chi", "title": "PGS"},
+                    },
+                ]
+            }
+        )
+        fake_tools = {
+            "tool": "ffmpeg",
+            "ffprobe": "ffprobe",
+            "ffmpeg": "ffmpeg",
+            "mkvmerge": None,
+            "mkvextract": None,
+        }
+        ffmpeg_cmds: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "ffprobe":
+                return mock.Mock(returncode=0, stdout=ffprobe_json, stderr="")
+            if cmd[0] == "ffmpeg":
+                ffmpeg_cmds.append(list(cmd))
+                Path(cmd[-1]).write_text("[Script Info]\nTitle: extracted\n", encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"Unexpected cmd: {cmd}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            video = tmp_path / "show.mkv"
+            video.write_bytes(b"mkv")
+            with (
+                mock.patch("custom.services.danmaku_ass.detect_mkv_sub_tools", return_value=fake_tools),
+                mock.patch("custom.services.danmaku_ass.subprocess.run", side_effect=fake_run),
+            ):
+                out_ass, selected = danmaku_ass.extract_embedded_chinese_ass(
+                    video,
+                    tmp_path / "out",
+                    preferred_sub_lang="cht",
+                    stream_index=2,
+                )
+                self.assertTrue(out_ass.is_file())
+                self.assertEqual(selected["stream_index"], 2)
+                self.assertIn("0:2", ffmpeg_cmds[0])
+
+                with self.assertRaises(RuntimeError) as ctx:
+                    danmaku_ass.extract_embedded_chinese_ass(
+                        video,
+                        tmp_path / "out2",
+                        preferred_sub_lang="cht",
+                        stream_index=4,
+                    )
+                self.assertIn("PGS", str(ctx.exception))
+        danmaku_ass.clear_mkv_probe_cache()
 
 
 if __name__ == "__main__":

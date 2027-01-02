@@ -1,5 +1,14 @@
+import type { PreferredSubLang } from "../api";
+
+export type { PreferredSubLang };
 export type DanmakuSource = "bilibili" | "bahamut";
 export type OutputMode = "standalone" | "merged" | "both";
+
+export const PREFERRED_SUB_LANG_OPTIONS: { value: PreferredSubLang; label: string }[] = [
+  { value: "cht", label: "繁體優先" },
+  { value: "chs", label: "簡體優先" },
+  { value: "default", label: "依檔案預設軌" },
+];
 
 export interface SearchResultItem {
   source: DanmakuSource;
@@ -68,12 +77,18 @@ export interface DanmakuContextResponse {
 }
 
 export interface EmbeddedSubTrack {
+  stream_index: number;
   index: number;
   codec: string;
+  codec_display?: string;
   language: string;
   title: string;
-  default: boolean;
+  is_default: boolean;
+  default?: boolean;
   forced: boolean;
+  supported: boolean;
+  unsupported_reason?: string | null;
+  script_variant?: "cht" | "chs" | null;
   label?: string;
 }
 
@@ -88,7 +103,9 @@ export interface ExistingSubsResponse {
   video_stem: string;
   items: ExistingSubItem[];
   is_mkv?: boolean;
+  preferred_sub_lang?: PreferredSubLang;
   embedded_sub_tool?: string | null;
+  embedded_tracks?: EmbeddedSubTrack[];
   embedded_best_track?: EmbeddedSubTrack | null;
   embedded_reason?: string | null;
 }
@@ -102,10 +119,13 @@ export interface BatchStatusItem {
   has_merged_ass: boolean;
   best_merge_sub: string | null;
   is_mkv: boolean;
+  embedded_best_track?: EmbeddedSubTrack | null;
+  embedded_reason?: string | null;
 }
 
 export interface BatchStatusResponse {
   embedded_sub_tool: string | null;
+  preferred_sub_lang?: PreferredSubLang;
   items: BatchStatusItem[];
 }
 
@@ -167,4 +187,29 @@ export function buildDownloadSummary(res: DownloadResponse): string {
   const names = res.files.map((f) => f.filename).join("、");
   const base = `彈幕已產生（寫入 ${res.rendered_count} 條）：${names}`;
   return res.warning ? `${base}（${res.warning}）` : base;
+}
+
+export function formatEmbeddedTrackOption(track: EmbeddedSubTrack): string {
+  const idx = track.stream_index ?? track.index;
+  const parts = ["MKV 內封", `軌 #${idx}`];
+  if (track.title?.trim()) parts.push(track.title.trim());
+  if (track.language?.trim()) parts.push(track.language.trim());
+  const codecText = (track.codec_display || track.codec || "").toUpperCase();
+  if (codecText) parts.push(codecText);
+  let text = parts.join(" · ");
+  if (track.is_default || track.default) {
+    text += " (預設)";
+  }
+  if (!track.supported) {
+    text += `（無法合併：${track.unsupported_reason || "不支援此格式"}）`;
+  }
+  return text;
+}
+
+export function formatEmbeddedTrackBadge(track: EmbeddedSubTrack): string {
+  const idx = track.stream_index ?? track.index;
+  if (track.script_variant === "cht") return `內封 軌#${idx} 繁體`;
+  if (track.script_variant === "chs") return `內封 軌#${idx} 簡體`;
+  const codecText = (track.codec_display || track.codec || "SUB").toUpperCase();
+  return `內封 軌#${idx} ${codecText}`;
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 from typing import Any, Literal
@@ -10,7 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from custom.config import load_custom_settings, normalize_danmaku_style
+from custom.config import (
+    load_custom_settings,
+    normalize_danmaku_style,
+    normalize_preferred_sub_lang,
+)
 from custom.routers.custom_settings import DanmakuStylePatch
 from custom.services import (
     danmaku_ass,
@@ -39,6 +44,7 @@ class DanmakuSearchRequest(BaseModel):
 
 class DanmakuBatchStatusRequest(BaseModel):
     rel_paths: list[str] = Field(min_length=1, max_length=200)
+    preferred_sub_lang: Literal["cht", "chs", "default"] | None = None
 
 
 class DanmakuDownloadRequest(BaseModel):
@@ -47,6 +53,8 @@ class DanmakuDownloadRequest(BaseModel):
     episode_id: str = Field(min_length=1, max_length=200)
     mode: Literal["standalone", "merged", "both"] = "standalone"
     merge_target_sub: str | None = Field(default=None, max_length=260)
+    embedded_track_index: int | None = Field(default=None, ge=0, le=999)
+    preferred_sub_lang: Literal["cht", "chs", "default"] | None = None
     font_name: str | None = Field(default=None, min_length=1, max_length=120)
     bold: bool | None = None
     font_size: int | None = Field(default=None, ge=12, le=120)
@@ -212,12 +220,19 @@ def batch_danmaku_status(
 ) -> dict[str, Any]:
     root = get_library_root(db)
     tools = danmaku_ass.detect_mkv_sub_tools()
+    effective_sub_lang = normalize_preferred_sub_lang(
+        req.preferred_sub_lang
+        if req.preferred_sub_lang is not None
+        else load_custom_settings().get("preferred_sub_lang")
+    )
     items: list[dict[str, Any]] = []
-    for rel_path in req.rel_paths:
+    probe_targets: list[tuple[int, Path]] = []
+    for idx, rel_path in enumerate(req.rel_paths):
         video = _resolve_video(root, rel_path)
         standalone = video.with_name(f"{video.stem}.danmaku.ass")
         merged = video.with_name(f"{video.stem}.danmaku-merged.ass")
         best_sub = _find_matching_external_ass(video)
+        is_mkv = video.suffix.lower() in (".mkv", ".mks", ".mka")
         items.append(
             {
                 "rel_path": rel_path,
@@ -227,11 +242,39 @@ def batch_danmaku_status(
                 "has_danmaku_ass": standalone.is_file(),
                 "has_merged_ass": merged.is_file(),
                 "best_merge_sub": best_sub.name if best_sub else None,
-                "is_mkv": video.suffix.lower() in (".mkv", ".mks", ".mka"),
+                "is_mkv": is_mkv,
+                "embedded_best_track": None,
+                "embedded_reason": None,
             }
         )
+        if is_mkv and best_sub is None and tools["tool"] is not None:
+            probe_targets.append((idx, video))
+
+    def _safe_probe(target_video: Path) -> tuple[dict[str, Any] | None, str | None]:
+        try:
+            probe = danmaku_ass.probe_embedded_subtitles(
+                target_video,
+                preferred_sub_lang=effective_sub_lang,
+            )
+            return probe.get("best_track"), probe.get("reason")
+        except Exception:
+            return None, "探測 MKV 內封字幕失敗"
+
+    if len(probe_targets) == 1:
+        item_idx, target_video = probe_targets[0]
+        best_track, reason = _safe_probe(target_video)
+        items[item_idx]["embedded_best_track"] = best_track
+        items[item_idx]["embedded_reason"] = reason
+    elif len(probe_targets) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(probe_targets))) as pool:
+            results = list(pool.map(lambda pair: _safe_probe(pair[1]), probe_targets))
+        for (item_idx, _), (best_track, reason) in zip(probe_targets, results):
+            items[item_idx]["embedded_best_track"] = best_track
+            items[item_idx]["embedded_reason"] = reason
+
     return {
         "embedded_sub_tool": tools["tool"],
+        "preferred_sub_lang": effective_sub_lang,
         "items": items,
     }
 
@@ -292,12 +335,18 @@ async def list_danmaku_episodes(
 @router.get("/existing-subs")
 async def list_existing_subs(
     rel_path: str = Query(min_length=1, max_length=2048),
+    preferred_sub_lang: Literal["cht", "chs", "default"] | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     root = get_library_root(db)
     video = _resolve_video(root, rel_path)
     stem_prefix = (video.stem + ".").casefold()
     stem_exact = video.stem.casefold()
+    effective_sub_lang = normalize_preferred_sub_lang(
+        preferred_sub_lang
+        if preferred_sub_lang is not None
+        else load_custom_settings().get("preferred_sub_lang")
+    )
 
     items: list[dict[str, Any]] = []
     try:
@@ -328,12 +377,18 @@ async def list_existing_subs(
 
     is_mkv = video.suffix.lower() in (".mkv", ".mks", ".mka")
     embedded_sub_tool: str | None = None
+    embedded_tracks: list[dict[str, Any]] = []
     embedded_best_track: dict[str, Any] | None = None
     embedded_reason: str | None = None
     if is_mkv:
         try:
-            probe = await asyncio.to_thread(danmaku_ass.probe_embedded_subtitles, video)
+            probe = await asyncio.to_thread(
+                danmaku_ass.probe_embedded_subtitles,
+                video,
+                effective_sub_lang,
+            )
             embedded_sub_tool = probe.get("tool")
+            embedded_tracks = list(probe.get("tracks") or [])
             embedded_best_track = probe.get("best_track")
             embedded_reason = probe.get("reason")
         except Exception:
@@ -344,7 +399,9 @@ async def list_existing_subs(
         "video_stem": video.stem,
         "items": items,
         "is_mkv": is_mkv,
+        "preferred_sub_lang": effective_sub_lang,
         "embedded_sub_tool": embedded_sub_tool,
+        "embedded_tracks": embedded_tracks,
         "embedded_best_track": embedded_best_track,
         "embedded_reason": embedded_reason,
     }
@@ -370,13 +427,19 @@ async def download_danmaku(
 
     explicit_merge_source: Path | None = None
     auto_merge_source: Path | None = None
+    has_explicit_external = bool(req.merge_target_sub and req.merge_target_sub.strip())
     if req.mode in ("merged", "both"):
-        if req.merge_target_sub and req.merge_target_sub.strip():
+        if has_explicit_external and req.embedded_track_index is not None:
+            raise HTTPException(400, "不能同時指定外掛字幕檔與 MKV 內封字幕軌")
+        if has_explicit_external:
             explicit_merge_source = _resolve_merge_target(video, req.merge_target_sub, merged_path)
-        else:
+        elif req.embedded_track_index is None:
             auto_merge_source = _find_matching_external_ass(video)
 
     cfg = load_custom_settings()
+    effective_sub_lang = normalize_preferred_sub_lang(
+        req.preferred_sub_lang if req.preferred_sub_lang is not None else cfg.get("preferred_sub_lang")
+    )
     style_raw: dict[str, Any] = normalize_danmaku_style(cfg)
     if req.danmaku_style is not None:
         style_patch = req.danmaku_style.model_dump(exclude_none=True)
@@ -495,6 +558,8 @@ async def download_danmaku(
                                 danmaku_ass.extract_embedded_chinese_ass,
                                 video,
                                 Path(tmp_dir),
+                                effective_sub_lang,
+                                req.embedded_track_index,
                             )
                             res = await asyncio.to_thread(
                                 danmaku_ass.merge_ass_with_danmaku,
@@ -504,11 +569,12 @@ async def download_danmaku(
                                 merged_path,
                             )
                             rendered_count = int(res["count"])
+                            track_idx = track.get("stream_index", track.get("index"))
                             written_files.append(
                                 {
                                     "kind": "merged",
                                     "filename": merged_name,
-                                    "merged_from": f"[MKV 內封軌 #{track['index']}: {track.get('label') or track.get('codec')}]",
+                                    "merged_from": f"[MKV 內封軌 #{track_idx}: {track.get('label') or track.get('codec')}]",
                                     "play_res": f"{res['play_res_x']}x{res['play_res_y']}",
                                 }
                             )

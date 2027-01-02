@@ -61,41 +61,72 @@ class MikanAdapter(SourceAdapter):
         results: list[ResourceItem] = []
         seen_rows: set[int] = set()
 
-        for row in soup.select("tr.js-search-results-row, table.table tbody tr"):
+        for row in soup.select("tr.js-episode, table.yz-table tbody tr, tr.js-search-results-row, table.table tbody tr"):
             row_id = id(row)
             if row_id in seen_rows:
                 continue
             seen_rows.add(row_id)
 
-            title_link = row.select_one("a.magnet-link-wrap")
+            title_link = row.select_one('a.yz-table__name, a.magnet-link-wrap, a[href*="/Home/Episode/"]')
             if title_link is None:
-                continue
-
-            magnet_el = row.select_one("a.js-magnet[data-clipboard-text]")
-            magnet = magnet_el.get("data-clipboard-text", "").strip() if magnet_el else ""
-            if not magnet.startswith("magnet:"):
-                href_el = row.select_one('a[href^="magnet:"]')
-                magnet = href_el.get("href", "").strip() if href_el else ""
-            if not magnet.startswith("magnet:"):
                 continue
 
             title = title_link.get_text(" ", strip=True)
             href = (title_link.get("href") or "").strip()
             detail_url = urljoin(base_url, href) if href else None
 
+            magnet = (row.get("data-magnet") or "").strip()
+            if not magnet.startswith("magnet:"):
+                magnet_el = row.select_one(".js-magnet[data-clipboard-text]")
+                magnet = magnet_el.get("data-clipboard-text", "").strip() if magnet_el else ""
+            if not magnet.startswith("magnet:"):
+                href_el = row.select_one('a[href^="magnet:"]')
+                magnet = href_el.get("href", "").strip() if href_el else ""
+
+            row_hash_raw = (row.get("data-episode-hash") or "").strip()
+            row_hash_match = _HEX40_RE.fullmatch(row_hash_raw)
+            row_hash = row_hash_match.group(1).lower() if row_hash_match else None
+
+            if not magnet.startswith("magnet:"):
+                fallback_hash = row_hash
+                if not fallback_hash and href:
+                    href_hash_match = _HEX40_RE.search(href)
+                    if href_hash_match:
+                        fallback_hash = href_hash_match.group(1).lower()
+                if not fallback_hash:
+                    torrent_el = row.select_one('a[href*=".torrent"]')
+                    torrent_href = (torrent_el.get("href") or "").strip() if torrent_el else ""
+                    torrent_hash_match = _HEX40_RE.search(torrent_href)
+                    if torrent_hash_match:
+                        fallback_hash = torrent_hash_match.group(1).lower()
+                if fallback_hash:
+                    magnet = build_magnet_from_hash(fallback_hash, title)
+            if not magnet.startswith("magnet:"):
+                continue
+
+            size_el = row.select_one(".yz-table__size")
+            size = parse_size_text(size_el.get_text(strip=True)) if size_el else None
+            time_el = row.select_one(".yz-table__time")
+            created_at = time_el.get_text(strip=True) if time_el else None
+            if created_at == "":
+                created_at = None
+
             tds = row.find_all("td")
-            size = None
-            created_at = None
-            if len(tds) > 1:
-                size = parse_size_text(tds[1].get_text(strip=True))
             if size is None:
-                for td in tds[1:]:
-                    parsed = parse_size_text(td.get_text(strip=True))
-                    if parsed is not None:
-                        size = parsed
-                        break
-            if len(tds) > 2:
-                created_at = tds[2].get_text(strip=True) or None
+                if len(tds) > 1:
+                    size = parse_size_text(tds[1].get_text(strip=True))
+                if size is None:
+                    for td in tds[1:]:
+                        parsed = parse_size_text(td.get_text(strip=True))
+                        if parsed is not None:
+                            size = parsed
+                            break
+            if created_at is None and len(tds) > 2:
+                cand = tds[2].get_text(strip=True)
+                if cand and parse_size_text(cand) is None:
+                    created_at = cand
+
+            info_hash = torrent_hash_of(None, magnet) or row_hash
 
             results.append(
                 ResourceItem(
@@ -108,7 +139,7 @@ class MikanAdapter(SourceAdapter):
                     created_at=created_at,
                     bgm_id=None,
                     detail_url=detail_url,
-                    info_hash=torrent_hash_of(None, magnet),
+                    info_hash=info_hash,
                 )
             )
         return results

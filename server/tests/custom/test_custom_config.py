@@ -129,6 +129,21 @@ class CustomConfigTests(unittest.TestCase):
         app.include_router(custom_settings_router)
         self.assertIn("/custom/settings", app.openapi()["paths"])
 
+    def test_preferred_sub_lang_default_persistence_and_validation(self) -> None:
+        self.assertEqual(get_settings()["preferred_sub_lang"], "cht")
+        self.assertEqual(load_custom_settings()["preferred_sub_lang"], "cht")
+
+        updated_chs = update_settings(CustomSettingsPatch(preferred_sub_lang="chs"))
+        self.assertEqual(updated_chs["preferred_sub_lang"], "chs")
+        self.assertEqual(get_custom_setting("preferred_sub_lang"), "chs")
+
+        updated_def = update_settings(CustomSettingsPatch(preferred_sub_lang="default"))
+        self.assertEqual(updated_def["preferred_sub_lang"], "default")
+        self.assertEqual(get_settings()["preferred_sub_lang"], "default")
+
+        with self.assertRaises(ValidationError):
+            CustomSettingsPatch.model_validate({"preferred_sub_lang": "jpn"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,9 @@ import { episodeLabel } from "../../pages/library/sort";
 import type { Episode } from "../../pages/library/types";
 import { btnGhost, btnPrimary, control, seg, segOff, segOn } from "../../pages/library/ui";
 import {
+  formatEmbeddedTrackBadge,
+  formatEmbeddedTrackOption,
+  PREFERRED_SUB_LANG_OPTIONS,
   rememberedToSearchItem,
   sleepAbortable,
   type BatchStatusItem,
@@ -35,6 +38,7 @@ import {
   type DownloadResponse,
   type EpisodesResponse,
   type OutputMode,
+  type PreferredSubLang,
   type SearchResponse,
   type SearchResultItem,
 } from "./danmakuShared";
@@ -110,6 +114,7 @@ export function BatchDanmakuDialog({
   const [skipExisting, setSkipExisting] = useState(true);
 
   const [mode, setMode] = useState<OutputMode>("standalone");
+  const [preferredSubLang, setPreferredSubLang] = useState<PreferredSubLang>("cht");
   const [showStyleControls, setShowStyleControls] = useState(false);
   const [styleConfig, setStyleConfig] = useState<DanmakuStyleConfig>(() => ({
     ...DEFAULT_DANMAKU_STYLE,
@@ -144,22 +149,29 @@ export function BatchDanmakuDialog({
     });
   }, [seasonEpisodes, statusMap]);
 
-  const loadBatchStatus = useCallback(async (eps: Episode[]) => {
+  const loadBatchStatus = useCallback(async (eps: Episode[], langOverride?: PreferredSubLang) => {
     if (eps.length === 0) {
       setStatusMap({});
       return;
     }
     setStatusLoading(true);
     try {
+      const body: Record<string, unknown> = { rel_paths: eps.map((ep) => ep.rel_path) };
+      if (langOverride) {
+        body.preferred_sub_lang = langOverride;
+      }
       const data = await customFetch<BatchStatusResponse>("/custom/danmaku/batch-status", {
         method: "POST",
-        body: JSON.stringify({ rel_paths: eps.map((ep) => ep.rel_path) }),
+        body: JSON.stringify(body),
       });
       if (!mountedRef.current) return;
       const nextMap: Record<string, BatchStatusItem> = {};
       for (const item of data.items) nextMap[item.rel_path] = item;
       setStatusMap(nextMap);
       setEmbeddedTool(data.embedded_sub_tool);
+      if (data.preferred_sub_lang) {
+        setPreferredSubLang(data.preferred_sub_lang);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : "讀取本地彈幕狀態失敗");
@@ -199,6 +211,9 @@ export function BatchDanmakuDialog({
       .then((cfg) => {
         if (!active) return;
         setStyleConfig(normalizeDanmakuStyle(cfg.danmaku_style, cfg));
+        if (cfg.preferred_sub_lang) {
+          setPreferredSubLang(cfg.preferred_sub_lang);
+        }
       })
       .catch(() => {
         // Keep built-in defaults.
@@ -366,6 +381,17 @@ export function BatchDanmakuDialog({
     [orderedLocalEpisodes, rowStatusMap]
   );
 
+  const hasMkvEpisode = useMemo(
+    () => orderedLocalEpisodes.some((ep) => statusMap[ep.rel_path]?.is_mkv),
+    [orderedLocalEpisodes, statusMap]
+  );
+
+  const switchPreferredSubLang = (next: PreferredSubLang) => {
+    if (next === preferredSubLang || running) return;
+    setPreferredSubLang(next);
+    void loadBatchStatus(seasonEpisodes, next);
+  };
+
   const executeBatch = async (targets: Episode[]) => {
     if (running || targets.length === 0) return;
     const controller = new AbortController();
@@ -430,6 +456,7 @@ export function BatchDanmakuDialog({
           source,
           episode_id: remoteId,
           mode,
+          preferred_sub_lang: preferredSubLang,
           danmaku_style: normalizedStyle,
           time_offset_sec: timeOffsetSec,
         };
@@ -821,12 +848,32 @@ export function BatchDanmakuDialog({
                           </span>
                         )}
                         {st?.best_merge_sub ? (
-                          <span className="rounded border border-vermillion/35 bg-vermillion/10 px-1.5 py-0.5 text-[10px] text-vermillion">
+                          <span
+                            title={st.best_merge_sub}
+                            className="rounded border border-vermillion/35 bg-vermillion/10 px-1.5 py-0.5 text-[10px] text-vermillion"
+                          >
                             外掛 .ass
                           </span>
+                        ) : st?.is_mkv && st.embedded_best_track ? (
+                          <span
+                            title={formatEmbeddedTrackOption(st.embedded_best_track)}
+                            className="rounded border border-vermillion/35 bg-vermillion/10 px-1.5 py-0.5 text-[10px] text-vermillion"
+                          >
+                            {formatEmbeddedTrackBadge(st.embedded_best_track)}
+                          </span>
                         ) : st?.is_mkv && embeddedTool ? (
-                          <span className="rounded border border-vermillion/35 bg-vermillion/10 px-1.5 py-0.5 text-[10px] text-vermillion">
-                            MKV 內封
+                          <span
+                            title={st.embedded_reason ?? undefined}
+                            className="rounded border border-border bg-ink/40 px-1.5 py-0.5 text-[10px] text-muted"
+                          >
+                            內封無可用軌
+                          </span>
+                        ) : st?.is_mkv ? (
+                          <span
+                            title={st.embedded_reason ?? undefined}
+                            className="rounded border border-border bg-ink/40 px-1.5 py-0.5 text-[10px] text-muted"
+                          >
+                            缺抽取工具
                           </span>
                         ) : null}
                       </div>
@@ -920,6 +967,27 @@ export function BatchDanmakuDialog({
                 </label>
               ))}
             </div>
+
+            {(mode !== "standalone" || hasMkvEpisode) && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5 text-xs">
+                <span className="text-muted">內封字幕合併偏好：</span>
+                <div className={seg} role="radiogroup" aria-label="內封字幕合併偏好">
+                  {PREFERRED_SUB_LANG_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={preferredSubLang === opt.value}
+                      disabled={running || statusLoading}
+                      onClick={() => switchPreferredSubLang(opt.value)}
+                      className={preferredSubLang === opt.value ? segOn : segOff}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs text-muted">

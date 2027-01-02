@@ -5,6 +5,7 @@ import {
   updateCustomSettings,
   type CustomSettings,
   type CustomSettingsPatch,
+  type PreferredSubLang,
 } from "../api";
 import {
   DEFAULT_DANMAKU_STYLE,
@@ -12,6 +13,8 @@ import {
   type DanmakuStyleConfig,
 } from "../danmakuStyle";
 import { DanmakuStylePanel } from "./DanmakuStylePanel";
+import { PREFERRED_SUB_LANG_OPTIONS } from "./danmakuShared";
+import { seg, segOff, segOn } from "../../pages/library/ui";
 
 const DEFAULT_FORK_CHANGELOG_URL =
   "https://raw.githubusercontent.com/NryHeOWO/hamstash/feat/custom/CHANGELOG.fork.md";
@@ -27,6 +30,7 @@ export function CustomSettingsSection() {
   const [tmdbApiKeyInput, setTmdbApiKeyInput] = useState("");
   const [changelogUrl, setChangelogUrl] = useState("");
   const [bilibiliCookieInput, setBilibiliCookieInput] = useState("");
+  const [preferredSubLang, setPreferredSubLang] = useState<PreferredSubLang>("cht");
   const [danmakuStyle, setDanmakuStyle] = useState<DanmakuStyleConfig>(() => ({
     ...DEFAULT_DANMAKU_STYLE,
     blocked_keywords: [],
@@ -35,6 +39,7 @@ export function CustomSettingsSection() {
   const applyServerState = (cfg: CustomSettings) => {
     setLoaded(cfg);
     setChangelogUrl(cfg.changelog_url);
+    setPreferredSubLang(cfg.preferred_sub_lang ?? "cht");
     setDanmakuStyle(normalizeDanmakuStyle(cfg.danmaku_style, cfg));
   };
 
@@ -67,6 +72,7 @@ export function CustomSettingsSection() {
       const normalizedStyle = normalizeDanmakuStyle(danmakuStyle);
       const patch: CustomSettingsPatch = {
         changelog_url: changelogUrl.trim(),
+        preferred_sub_lang: preferredSubLang,
         danmaku_style: normalizedStyle,
       };
       if (tmdbApiKeyInput.trim()) {
@@ -283,6 +289,30 @@ export function CustomSettingsSection() {
             <p className="mt-1 font-mono text-[11px] text-muted">
               在影視庫開啟「抓取彈幕」或「批量彈幕」時自動帶入的預設排版與過濾參數（調整後請點上方「儲存自訂設定」）。
             </p>
+          </div>
+        </div>
+
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-border bg-ink/40 p-3">
+          <div>
+            <p className="text-xs font-medium text-paper">內封字幕合併偏好</p>
+            <p className="mt-0.5 font-mono text-[11px] text-muted">
+              自動合併 MKV 多條內封中文字幕軌（如 LoliHouse 簡繁雙軌）時優先選取的語言。
+            </p>
+          </div>
+          <div className={seg} role="radiogroup" aria-label="內封字幕合併偏好">
+            {PREFERRED_SUB_LANG_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={preferredSubLang === opt.value}
+                disabled={busy}
+                onClick={() => setPreferredSubLang(opt.value)}
+                className={preferredSubLang === opt.value ? segOn : segOff}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 

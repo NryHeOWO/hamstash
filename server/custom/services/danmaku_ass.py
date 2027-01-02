@@ -10,9 +10,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from typing import Any, Iterable
 
+from custom.config import normalize_preferred_sub_lang
 from custom.services.danmaku_types import DanmakuItem, DanmakuOptions
 
 FIXED_DURATION_SEC = 4.0
@@ -801,8 +803,17 @@ _ASS_SUB_CODECS = {"ass", "ssa", "s_text/ass", "s_text/ssa"}
 _BITMAP_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "s_hdmv/pgs", "s_vobsub"}
 _ZH_LANG_CODES = {
     "chi", "zho", "zh", "cmn", "yue", "chs", "cht",
-    "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant",
+    "zh-cn", "zh-tw", "zh-hk", "zh-mo", "zh-sg", "zh-hans", "zh-hant", "zht", "zhs",
 }
+_ZH_LANG_PREFIXES = ("zh-", "cmn-", "yue-", "chi-")
+_CHT_LANG_CODES = {
+    "cht", "zh-tw", "zh-hk", "zh-mo", "zh-hant", "zht", "hant", "big5", "chi-tw", "chi-hk",
+}
+_CHT_LANG_PREFIXES = ("zh-tw", "zh-hk", "zh-mo", "zh-hant", "cmn-hant", "yue-hant")
+_CHS_LANG_CODES = {
+    "chs", "zh-cn", "zh-sg", "zh-hans", "zhs", "hans", "gb", "chi-cn",
+}
+_CHS_LANG_PREFIXES = ("zh-cn", "zh-sg", "zh-hans", "cmn-hans")
 _NON_ZH_LANG_CODES = {
     "eng", "en", "jpn", "ja", "kor", "ko", "fre", "fra", "ger", "deu",
     "spa", "rus", "ara", "ita", "por", "tha", "vie", "ind", "msa",
@@ -811,12 +822,81 @@ _ZH_TITLE_RE = re.compile(
     r"(简|簡|繁|中|双语|雙語|jpsc|jptc|\bchs\b|\bcht\b|\bsc\b|\btc\b|\bzh\b|chinese|\bgb\b|\bbig5\b)",
     re.I,
 )
+_CHT_TITLE_RE = re.compile(
+    r"(繁|正體|正体|台灣|臺灣|香港|(?<![A-Za-z0-9])(?:cht|tc|jptc|zht|zh[-_]?tw|zh[-_]?hk|zh[-_]?mo|zh[-_]?hant|hant|big5|traditional)(?![A-Za-z0-9]))",
+    re.I,
+)
+_CHS_TITLE_RE = re.compile(
+    r"(简|簡|大陆|大陸|(?<![A-Za-z0-9])(?:chs|sc|jpsc|zhs|zh[-_]?cn|zh[-_]?sg|zh[-_]?hans|hans|gb|gbk|simplified)(?![A-Za-z0-9]))",
+    re.I,
+)
 _NON_ZH_TITLE_RE = re.compile(
     r"(\benglish\b|\beng\b|\bjapanese\b|\bjpn\b|\bkorean\b|\bkor\b|\bfrench\b|\bspanish\b|\bgerman\b|\brussian\b)",
     re.I,
 )
 _SIGNS_ONLY_RE = re.compile(r"(signs|songs|特效|歌詞|歌词)", re.I)
-_DIALOGUE_TITLE_RE = re.compile(r"(dialogue|対話|對話|对话|sub|字幕|简|簡|繁|中|chs|cht)", re.I)
+_DIALOGUE_TITLE_RE = re.compile(r"(dialogue|対話|對話|对话|full|完整|正文)", re.I)
+_PGS_CODECS = {"hdmv_pgs_subtitle", "s_hdmv/pgs"}
+_VOBSUB_CODECS = {"dvd_subtitle", "s_vobsub"}
+
+_MKV_PROBE_CACHE_MAX = 256
+_MKV_PROBE_CACHE: dict[tuple[str, int, int, str, str], list[dict[str, Any]]] = {}
+_MKV_PROBE_CACHE_LOCK = threading.Lock()
+
+
+def clear_mkv_probe_cache() -> None:
+    """Clear the in-memory MKV embedded subtitle probe cache."""
+    with _MKV_PROBE_CACHE_LOCK:
+        _MKV_PROBE_CACHE.clear()
+
+
+def _codec_display(codec: str) -> str:
+    lowered = str(codec or "").strip().lower()
+    if lowered in ("ass", "s_text/ass"):
+        return "ASS"
+    if lowered in ("ssa", "s_text/ssa"):
+        return "SSA"
+    if lowered in ("subrip", "srt", "s_text/utf8"):
+        return "SRT"
+    if lowered in _PGS_CODECS:
+        return "PGS"
+    if lowered in _VOBSUB_CODECS:
+        return "VobSub"
+    if lowered == "dvb_subtitle":
+        return "DVB"
+    return lowered.upper()
+
+
+def _unsupported_codec_reason(codec: str) -> str | None:
+    lowered = str(codec or "").strip().lower()
+    if lowered in _TEXT_SUB_CODECS:
+        return None
+    if lowered in _PGS_CODECS:
+        return "圖形字幕（PGS），無法合併至文字 ASS"
+    if lowered in _VOBSUB_CODECS:
+        return "圖形字幕（VobSub），無法合併至文字 ASS"
+    if lowered in _BITMAP_SUB_CODECS:
+        return "圖形字幕（PGS/VobSub），無法合併至文字 ASS"
+    return f"不支援的字幕編碼（{lowered or '未知'}），僅支援文字 ASS/SSA/SRT"
+
+
+def _detect_script_variant(language: str, title: str) -> str | None:
+    lang = language.strip().lower()
+    has_cht = (
+        lang in _CHT_LANG_CODES
+        or any(lang.startswith(p) for p in _CHT_LANG_PREFIXES)
+        or bool(_CHT_TITLE_RE.search(title))
+    )
+    has_chs = (
+        lang in _CHS_LANG_CODES
+        or any(lang.startswith(p) for p in _CHS_LANG_PREFIXES)
+        or bool(_CHS_TITLE_RE.search(title))
+    )
+    if has_cht and not has_chs:
+        return "cht"
+    if has_chs and not has_cht:
+        return "chs"
+    return None
 _SRT_TIME_RE = re.compile(
     r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
 )
@@ -908,42 +988,78 @@ def _format_track_label(track: dict[str, Any]) -> str:
     parts: list[str] = []
     title = str(track.get("title") or "").strip()
     lang = str(track.get("language") or "").strip()
-    codec = str(track.get("codec") or "").strip().upper()
+    codec = _codec_display(str(track.get("codec") or ""))
     if title:
         parts.append(title)
     if lang:
         parts.append(lang)
     if codec:
         parts.append(codec)
-    return " · ".join(parts) or f"Track #{track.get('index')}"
+    return " · ".join(parts) or f"Track #{track.get('stream_index', track.get('index'))}"
 
 
-def pick_best_chinese_sub_track(tracks: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
-    """Select the best embedded Chinese text subtitle track from probed metadata."""
+def describe_embedded_track(track: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a probed subtitle track dict with canonical fields and legacy aliases."""
+    stream_index = int(track.get("stream_index", track.get("index", 0)))
+    codec = str(track.get("codec") or "").strip().lower()
+    language = str(track.get("language") or "").strip().lower()
+    title = str(track.get("title") or "").strip()
+    is_default = bool(track.get("is_default", track.get("default", False)))
+    forced = bool(track.get("forced", False))
+    supported = codec in _TEXT_SUB_CODECS
+    unsupported_reason = _unsupported_codec_reason(codec)
+    script_variant = _detect_script_variant(language, title)
+
+    enriched: dict[str, Any] = {
+        "stream_index": stream_index,
+        "index": stream_index,
+        "codec": codec,
+        "codec_display": _codec_display(codec),
+        "language": language,
+        "title": title,
+        "is_default": is_default,
+        "default": is_default,
+        "forced": forced,
+        "supported": supported,
+        "unsupported_reason": unsupported_reason,
+        "script_variant": script_variant,
+    }
+    enriched["label"] = _format_track_label(enriched)
+    return enriched
+
+
+def pick_best_chinese_sub_track(
+    tracks: list[dict[str, Any]],
+    preferred_sub_lang: str = "cht",
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Select the best embedded Chinese text subtitle track according to preferred_sub_lang."""
     if not tracks:
         return (None, "MKV 內無內封字幕軌道")
 
+    pref = normalize_preferred_sub_lang(preferred_sub_lang)
     best: dict[str, Any] | None = None
     best_score = -1
     saw_bitmap = False
     saw_text = False
 
-    for track in tracks:
-        codec = str(track.get("codec") or "").strip().lower()
+    for raw_track in tracks:
+        track = describe_embedded_track(raw_track)
+        codec = track["codec"]
         if codec in _BITMAP_SUB_CODECS:
             saw_bitmap = True
             continue
-        if codec not in _TEXT_SUB_CODECS:
+        if not track["supported"]:
             continue
         saw_text = True
 
-        lang = str(track.get("language") or "").strip().lower()
-        title = str(track.get("title") or "").strip()
-        is_default = bool(track.get("default"))
-        is_forced = bool(track.get("forced"))
+        lang = track["language"]
+        title = track["title"]
+        is_default = track["is_default"]
+        is_forced = track["forced"]
+        script_variant = track["script_variant"]
 
-        has_zh_lang = lang in _ZH_LANG_CODES
-        has_zh_title = bool(_ZH_TITLE_RE.search(title))
+        has_zh_lang = lang in _ZH_LANG_CODES or any(lang.startswith(p) for p in _ZH_LANG_PREFIXES)
+        has_zh_title = bool(_ZH_TITLE_RE.search(title)) or script_variant in ("cht", "chs")
         has_non_zh_lang = lang in _NON_ZH_LANG_CODES
         has_non_zh_title = bool(_NON_ZH_TITLE_RE.search(title)) and not has_zh_title
 
@@ -956,18 +1072,37 @@ def pick_best_chinese_sub_track(tracks: list[dict[str, Any]]) -> tuple[dict[str,
         else:
             continue
 
-        if is_default:
-            score += 20
-        if is_forced or (_SIGNS_ONLY_RE.search(title) and not _DIALOGUE_TITLE_RE.search(title)):
-            score -= 25
         if codec in _ASS_SUB_CODECS:
             score += 15
+        is_signs_or_forced = is_forced or (
+            bool(_SIGNS_ONLY_RE.search(title)) and not bool(_DIALOGUE_TITLE_RE.search(title))
+        )
+        if is_signs_or_forced:
+            score -= 80
+
+        if pref == "cht":
+            if not is_signs_or_forced:
+                if script_variant == "cht":
+                    score += 60
+                elif script_variant == "chs":
+                    score -= 10
+            if is_default:
+                score += 20
+        elif pref == "chs":
+            if not is_signs_or_forced:
+                if script_variant == "chs":
+                    score += 60
+                elif script_variant == "cht":
+                    score -= 10
+            if is_default:
+                score += 20
+        else:
+            if is_default:
+                score += 40
 
         if score > best_score:
             best_score = score
-            enriched = dict(track)
-            enriched["label"] = _format_track_label(enriched)
-            best = enriched
+            best = track
 
     if best is not None and best_score > 0:
         return (best, None)
@@ -990,95 +1125,178 @@ def _subprocess_kwargs(timeout: int = 15) -> dict[str, Any]:
     }
 
 
-def probe_embedded_subtitles(video_path: Path) -> dict[str, Any]:
+def probe_embedded_subtitles(
+    video_path: Path,
+    preferred_sub_lang: str = "cht",
+) -> dict[str, Any]:
     """Probe embedded subtitle tracks in an MKV container using ffprobe or mkvmerge."""
+    pref = normalize_preferred_sub_lang(preferred_sub_lang)
     if video_path.suffix.lower() not in _MKV_EXTS:
-        return {"tool": None, "tracks": [], "best_track": None, "reason": "非 MKV 封裝格式，不支援內封字幕抽取"}
+        return {
+            "tool": None,
+            "preferred_sub_lang": pref,
+            "tracks": [],
+            "best_track": None,
+            "reason": "非 MKV 封裝格式，不支援內封字幕抽取",
+        }
 
     tools = detect_mkv_sub_tools()
     tool = tools["tool"]
     if tool is None:
         return {
             "tool": None,
+            "preferred_sub_lang": pref,
             "tracks": [],
             "best_track": None,
             "reason": "本機未安裝 ffmpeg/ffprobe 或 mkvextract/mkvmerge，無法自動抽取 MKV 內封字幕",
         }
 
-    tracks: list[dict[str, Any]] = []
+    tool_bin = str(tools["ffprobe"] if tool == "ffmpeg" else tools["mkvmerge"] or "")
+    cache_key: tuple[str, int, int, str, str] | None = None
     try:
-        if tool == "ffmpeg":
-            res = subprocess.run(
-                [
-                    str(tools["ffprobe"]),
-                    "-v", "error",
-                    "-select_streams", "s",
-                    "-show_entries", "stream=index,codec_name:stream_disposition=default,forced:stream_tags=language,title",
-                    "-of", "json",
-                    str(video_path),
-                ],
-                **_subprocess_kwargs(15),
-            )
-            if res.returncode != 0:
-                return {"tool": tool, "tracks": [], "best_track": None, "reason": "ffprobe 讀取字幕軌失敗"}
-            payload = json.loads(res.stdout or "{}")
-            for stream in payload.get("streams") or []:
-                if not isinstance(stream, dict):
-                    continue
-                tags = stream.get("tags") or {}
-                disp = stream.get("disposition") or {}
-                tracks.append(
-                    {
-                        "index": int(stream.get("index", 0)),
-                        "codec": str(stream.get("codec_name") or "").lower(),
-                        "language": str(tags.get("language") or "").lower(),
-                        "title": str(tags.get("title") or ""),
-                        "default": bool(disp.get("default")),
-                        "forced": bool(disp.get("forced")),
-                    }
+        st = video_path.stat()
+        cache_key = (str(video_path), st.st_mtime_ns, st.st_size, tool, tool_bin)
+    except OSError:
+        cache_key = None
+
+    tracks: list[dict[str, Any]] | None = None
+    if cache_key is not None:
+        with _MKV_PROBE_CACHE_LOCK:
+            cached = _MKV_PROBE_CACHE.get(cache_key)
+            if cached is not None:
+                tracks = [dict(tr) for tr in cached]
+
+    if tracks is None:
+        probed_tracks: list[dict[str, Any]] = []
+        try:
+            if tool == "ffmpeg":
+                res = subprocess.run(
+                    [
+                        str(tools["ffprobe"]),
+                        "-v", "error",
+                        "-select_streams", "s",
+                        "-show_entries", "stream=index,codec_name:stream_disposition=default,forced:stream_tags=language,title",
+                        "-of", "json",
+                        str(video_path),
+                    ],
+                    **_subprocess_kwargs(15),
                 )
-        else:
-            res = subprocess.run(
-                [str(tools["mkvmerge"]), "-J", str(video_path)],
-                **_subprocess_kwargs(15),
-            )
-            if res.returncode != 0:
-                return {"tool": tool, "tracks": [], "best_track": None, "reason": "mkvmerge 讀取字幕軌失敗"}
-            payload = json.loads(res.stdout or "{}")
-            for tr in payload.get("tracks") or []:
-                if not isinstance(tr, dict) or tr.get("type") != "subtitles":
-                    continue
-                props = tr.get("properties") or {}
-                tracks.append(
-                    {
-                        "index": int(tr.get("id", 0)),
-                        "codec": str(props.get("codec_id") or "").lower(),
-                        "language": str(props.get("language_ietf") or props.get("language") or "").lower(),
-                        "title": str(props.get("track_name") or ""),
-                        "default": bool(props.get("default_track")),
-                        "forced": bool(props.get("forced_track")),
+                if res.returncode != 0:
+                    return {
+                        "tool": tool,
+                        "preferred_sub_lang": pref,
+                        "tracks": [],
+                        "best_track": None,
+                        "reason": "ffprobe 讀取字幕軌失敗",
                     }
+                payload = json.loads(res.stdout or "{}")
+                for stream in payload.get("streams") or []:
+                    if not isinstance(stream, dict):
+                        continue
+                    tags = stream.get("tags") or {}
+                    disp = stream.get("disposition") or {}
+                    probed_tracks.append(
+                        describe_embedded_track(
+                            {
+                                "index": int(stream.get("index", 0)),
+                                "codec": str(stream.get("codec_name") or "").lower(),
+                                "language": str(tags.get("language") or "").lower(),
+                                "title": str(tags.get("title") or ""),
+                                "default": bool(disp.get("default")),
+                                "forced": bool(disp.get("forced")),
+                            }
+                        )
+                    )
+            else:
+                res = subprocess.run(
+                    [str(tools["mkvmerge"]), "-J", str(video_path)],
+                    **_subprocess_kwargs(15),
                 )
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
-        return {"tool": tool, "tracks": [], "best_track": None, "reason": "讀取 MKV 內封字幕軌時發生錯誤"}
+                if res.returncode != 0:
+                    return {
+                        "tool": tool,
+                        "preferred_sub_lang": pref,
+                        "tracks": [],
+                        "best_track": None,
+                        "reason": "mkvmerge 讀取字幕軌失敗",
+                    }
+                payload = json.loads(res.stdout or "{}")
+                for tr in payload.get("tracks") or []:
+                    if not isinstance(tr, dict) or tr.get("type") != "subtitles":
+                        continue
+                    props = tr.get("properties") or {}
+                    probed_tracks.append(
+                        describe_embedded_track(
+                            {
+                                "index": int(tr.get("id", 0)),
+                                "codec": str(props.get("codec_id") or "").lower(),
+                                "language": str(props.get("language_ietf") or props.get("language") or "").lower(),
+                                "title": str(props.get("track_name") or ""),
+                                "default": bool(props.get("default_track")),
+                                "forced": bool(props.get("forced_track")),
+                            }
+                        )
+                    )
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            return {
+                "tool": tool,
+                "preferred_sub_lang": pref,
+                "tracks": [],
+                "best_track": None,
+                "reason": "讀取 MKV 內封字幕軌時發生錯誤",
+            }
 
-    best, reason = pick_best_chinese_sub_track(tracks)
-    return {"tool": tool, "tracks": tracks, "best_track": best, "reason": reason}
+        tracks = probed_tracks
+        if cache_key is not None:
+            with _MKV_PROBE_CACHE_LOCK:
+                if len(_MKV_PROBE_CACHE) >= _MKV_PROBE_CACHE_MAX:
+                    _MKV_PROBE_CACHE.pop(next(iter(_MKV_PROBE_CACHE)))
+                _MKV_PROBE_CACHE[cache_key] = [dict(tr) for tr in tracks]
+
+    best, reason = pick_best_chinese_sub_track(tracks, preferred_sub_lang=pref)
+    return {
+        "tool": tool,
+        "preferred_sub_lang": pref,
+        "tracks": tracks,
+        "best_track": best,
+        "reason": reason,
+    }
 
 
-def extract_embedded_chinese_ass(video_path: Path, dest_dir: Path) -> tuple[Path, dict[str, Any]]:
-    """Extract the best embedded Chinese text subtitle track as a temp .ass file without touching video_path."""
-    probe = probe_embedded_subtitles(video_path)
+def extract_embedded_chinese_ass(
+    video_path: Path,
+    dest_dir: Path,
+    preferred_sub_lang: str = "cht",
+    stream_index: int | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Extract an embedded Chinese (or explicitly chosen) text subtitle track as a temp .ass file."""
+    probe = probe_embedded_subtitles(video_path, preferred_sub_lang=preferred_sub_lang)
     tool = probe["tool"]
-    best = probe["best_track"]
-    if not tool or not best:
+    if not tool:
         raise RuntimeError(probe.get("reason") or "無法抽取 MKV 內封字幕")
+
+    selected: dict[str, Any] | None
+    if stream_index is not None:
+        target_idx = int(stream_index)
+        selected = next(
+            (tr for tr in probe.get("tracks") or [] if int(tr.get("stream_index", tr.get("index", -1))) == target_idx),
+            None,
+        )
+        if selected is None:
+            raise RuntimeError(f"找不到指定的 MKV 內封字幕軌 #{target_idx}")
+        if not selected.get("supported"):
+            reason = selected.get("unsupported_reason") or "不支援此字幕軌道格式"
+            raise RuntimeError(f"MKV 內封字幕軌 #{target_idx} 無法合併：{reason}")
+    else:
+        selected = probe["best_track"]
+        if not selected:
+            raise RuntimeError(probe.get("reason") or "無法抽取 MKV 內封字幕")
 
     tools = detect_mkv_sub_tools()
     dest_dir.mkdir(parents=True, exist_ok=True)
     out_ass = dest_dir / "extracted.ass"
-    codec = str(best.get("codec") or "").lower()
-    idx = int(best["index"])
+    codec = str(selected.get("codec") or "").lower()
+    idx = int(selected.get("stream_index", selected.get("index", 0)))
 
     if tool == "ffmpeg":
         sub_codec = "copy" if codec in _ASS_SUB_CODECS else "ass"
@@ -1118,4 +1336,4 @@ def extract_embedded_chinese_ass(video_path: Path, dest_dir: Path) -> tuple[Path
 
     if not out_ass.is_file() or out_ass.stat().st_size == 0:
         raise RuntimeError("抽取的 MKV 內封字幕檔案為空")
-    return out_ass, best
+    return out_ass, selected
